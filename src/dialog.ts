@@ -161,6 +161,7 @@ export function openAdjustDialog(options: Options): void {
         try {
             const plan = await preparePlan(api, loader, request, active);
             active.throwIfAborted();
+            if (pending !== current) return; // 確認中に「戻る」が押された
             if (!current) {
                 showReview(request, plan);
                 setMessage('');
@@ -182,8 +183,8 @@ export function openAdjustDialog(options: Options): void {
             );
             dialog.close();
         } catch (error) {
+            if (active.aborted || pending !== current) return;
             writing = false;
-            if (active.aborted) return;
             setBusy(false);
             setMessage(error instanceof Error ? error.message : '不明なエラーです。', true);
         }

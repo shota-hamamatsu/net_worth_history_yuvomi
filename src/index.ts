@@ -267,6 +267,12 @@ export function render(container: HTMLElement, context: Context = {}): void {
             if (result.accounts.length) {
                 redraw();
             } else {
+                snapshot = null;
+                view = null;
+                total.textContent = '—';
+                change.replaceChildren();
+                record.disabled = true;
+                warning.hidden = true;
                 root.classList.remove('nwh--ready');
                 status.textContent = '口座がありません。家計簿の「口座」で登録してください。';
             }

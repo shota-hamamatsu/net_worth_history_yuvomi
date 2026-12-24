@@ -1,6 +1,6 @@
 {
     "name": "net-worth-history-yuvomi",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "private": true,
     "type": "module",
     "description": "Net worth history module for yuvomi.cloud (TypeScript built to modules/net-worth-history/index.js)",

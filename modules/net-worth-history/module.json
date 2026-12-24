@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "net-worth-history",
   "name": "資産推移",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "家計簿の口座残高と取引から、世帯総資産と口座ごとの推移をグラフで表示します。指定日の残高との差額を取引として登録できます。",
   "entry": "index.js",
   "style": "style.css",

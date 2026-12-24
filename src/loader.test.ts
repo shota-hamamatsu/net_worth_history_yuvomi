@@ -161,6 +161,45 @@ test('失敗は伝え、中断もできる', async () => {
     await assert.rejects(running);
 });
 
+test('1か月でも失敗したら残りを中断し、その後は進捗を知らせない', async () => {
+    const ledger = sampleLedger(TODAY, 3);
+    ledger.latency = 5;
+    const { get } = ledger.api;
+    ledger.api.get = (path, opts) =>
+        path.includes('month=2026-04') ? Promise.reject(new Error('HTTP 500')) : get(path, opts);
+    let calls = 0;
+    const loader = createLoader(ledger.api, '1', null, clock);
+    const onProgress = () => void (calls += 1);
+    await assert.rejects(loader.load({ range: 36, signal, onProgress }), /HTTP 500/);
+    const before = [calls, ledger.requests.length];
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual([calls, ledger.requests.length], before);
+});
+
+test('読み込みに失敗しても、前回の内容から計算した残高は変わらない', async () => {
+    const ledger = sampleLedger(TODAY, 1);
+    const store = new MemoryStore();
+    const first = createLoader(ledger.api, '1', store, clock);
+    const shown = await first.load({ range: 6, signal });
+    const second = createLoader(ledger.api, '1', store, clock);
+    const cached = second.cached();
+    assert.ok(cached);
+    const expected = buildView(shown, 6);
+
+    ledger.add('2026-06-14', 1, -50_000);
+    const { get } = ledger.api;
+    ledger.api.get = async (path, opts) => {
+        const response = await get(path, opts);
+        if (!path.includes('month=2026-05')) return response;
+        await new Promise((resolve) => setTimeout(resolve, 30)); // 今月が届いた後に失敗させる
+        throw new Error('HTTP 500');
+    };
+    await assert.rejects(first.load({ range: 6, signal }), /HTTP 500/);
+    await assert.rejects(second.load({ range: 6, signal }), /HTTP 500/);
+    assert.deepEqual(buildView(shown, 6), expected);
+    assert.deepEqual(buildView(cached, 6), expected);
+});
+
 test('429 は待ってから再試行する', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.failures = [{ status: 429, message: 'Too many requests' }];

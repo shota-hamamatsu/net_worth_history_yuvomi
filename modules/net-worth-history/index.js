@@ -450,16 +450,24 @@ async function getWithRetry(api, path, signal) {
 		}
 	}
 }
-async function runPool(items, task) {
+/** 同時に最大 CONCURRENCY 件ずつ処理する。1件でも失敗したら残りを中断する。 */
+async function runPool(items, signal, task) {
+	const controller = new AbortController();
+	const active = AbortSignal.any([signal, controller.signal]);
 	let next = 0;
 	const worker = async () => {
 		while (next < items.length) {
 			const item = items[next];
 			next += 1;
-			await task(item);
+			await task(item, active);
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+	try {
+		await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+	} catch (error) {
+		controller.abort();
+		throw error;
+	}
 }
 function readCache(store, user) {
 	try {
@@ -477,6 +485,12 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 	const months = new Map(Object.entries(initial?.months ?? {}));
 	let anchor = initial?.anchor ?? null;
 	let personal = initial?.personal;
+	/** 画面に渡す内容。読み込み中の months の変更が、表示中の残高に混ざらないよう写しを渡す。 */
+	const snapshotOf = (accounts, today) => ({
+		accounts,
+		months: new Map(months),
+		today
+	});
 	const fetchAccounts = async (signal) => parseAccounts(await getWithRetry(api, "/budget/accounts", signal));
 	/** 個人別家計簿モードか。共有モードでは scope を変えても結果が同じなので1回で済む。 */
 	const fetchPersonal = async (signal) => {
@@ -533,11 +547,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 		} catch {}
 	};
 	return {
-		cached: () => initial ? {
-			accounts: initial.accounts,
-			months,
-			today: initial.today
-		} : null,
+		cached: () => initial ? snapshotOf(initial.accounts, initial.today) : null,
 		async load({ range, force = false, signal, onProgress }) {
 			const today = todayKey(now());
 			const wanted = recentMonths(monthOf(today), Math.max(range, FRESH_MONTHS));
@@ -546,27 +556,19 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			let accounts = firstAccounts;
 			if (mode !== personal) months.clear();
 			personal = mode;
-			if (!accounts.length) return {
-				accounts,
-				months,
-				today
-			};
+			if (!accounts.length) return snapshotOf(accounts, today);
 			const fetched = /* @__PURE__ */ new Set();
 			const fetchMonths = async (list) => {
 				const total = fetched.size + list.length;
-				await runPool(list, async (month) => {
-					const data = aggregate(await fetchEntries(month, mode, signal));
-					signal.throwIfAborted();
+				await runPool(list, signal, async (month, active) => {
+					const data = aggregate(await fetchEntries(month, mode, active));
+					active.throwIfAborted();
 					months.set(month, {
 						...data,
 						at: now().getTime()
 					});
 					fetched.add(month);
-					if (recent.every((item) => fetched.has(item))) onProgress?.({
-						accounts,
-						months,
-						today
-					}, fetched.size, total);
+					if (recent.every((item) => fetched.has(item))) onProgress?.(snapshotOf(accounts, today), fetched.size, total);
 				});
 			};
 			const isStale = (month) => {
@@ -585,17 +587,13 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			}
 			signal.throwIfAborted();
 			save(accounts, mode, today);
-			return {
-				accounts,
-				months,
-				today
-			};
+			return snapshotOf(accounts, today);
 		},
 		async fetchFresh(list, signal) {
 			const mode = await fetchPersonal(signal);
 			const entries = [];
-			await runPool(list, async (month) => {
-				entries.push(...await fetchEntries(month, mode, signal));
+			await runPool(list, signal, async (month, active) => {
+				entries.push(...await fetchEntries(month, mode, active));
 			});
 			return {
 				accounts: await fetchAccounts(signal),
@@ -817,6 +815,7 @@ function openAdjustDialog(options) {
 		try {
 			const plan = await preparePlan(api, loader, request, active);
 			active.throwIfAborted();
+			if (pending !== current) return;
 			if (!current) {
 				showReview(request, plan);
 				setMessage("");
@@ -835,8 +834,8 @@ function openAdjustDialog(options) {
 			onSaved(`${dateLabel(request.date)}の「${name}」を${yen(request.target)}に合わせました。`);
 			dialog.close();
 		} catch (error) {
+			if (active.aborted || pending !== current) return;
 			writing = false;
-			if (active.aborted) return;
 			setBusy(false);
 			setMessage(error instanceof Error ? error.message : "不明なエラーです。", true);
 		}
@@ -1085,6 +1084,12 @@ function render(container, context = {}) {
 			status.textContent = "";
 			if (result.accounts.length) redraw();
 			else {
+				snapshot = null;
+				view = null;
+				total.textContent = "—";
+				change.replaceChildren();
+				record.disabled = true;
+				warning.hidden = true;
 				root.classList.remove("nwh--ready");
 				status.textContent = "口座がありません。家計簿の「口座」で登録してください。";
 			}
