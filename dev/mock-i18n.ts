@@ -21,7 +21,7 @@ export const LOCALES = [...BUNDLES.keys()].sort();
 const PREFIX = 'extensions.net-worth-history.';
 const RTL = new Set(['ar', 'fa']);
 
-let current = 'ja';
+let current = 'en';
 
 export function getLocale(): string {
     return current;
@@ -33,7 +33,7 @@ export function getFormatLocale(): string {
 
 /** Changes the locale, sets <html lang dir> like yuvomi, and fires locale-changed. */
 export function setLocale(locale: string): void {
-    current = BUNDLES.has(locale) ? locale : 'ja';
+    current = BUNDLES.has(locale) ? locale : 'en';
     document.documentElement.lang = current;
     document.documentElement.dir = RTL.has(current) ? 'rtl' : 'ltr';
     window.dispatchEvent(new CustomEvent('locale-changed', { detail: { locale: current } }));

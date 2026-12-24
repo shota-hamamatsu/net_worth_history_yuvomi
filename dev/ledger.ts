@@ -45,7 +45,7 @@ export class Ledger {
     add(date: string, account_id: number | null, amount: number, extra: Partial<Row> = {}): Row {
         const row: Row = {
             id: this.nextId,
-            title: '取引',
+            title: 'Transaction',
             date,
             amount,
             account_id,
@@ -128,18 +128,18 @@ export class Ledger {
         if (url.pathname === '/budget/categories') {
             return {
                 data: [
-                    { key: 'other_income', label: 'その他の収入', type: 'income', sort_order: 1 },
-                    { key: 'salary', label: '給与', type: 'income', sort_order: 0 },
-                    { key: 'housing', label: '住居', type: 'expense', sort_order: 0 },
+                    { key: 'other_income', label: 'Other income', type: 'income', sort_order: 1 },
+                    { key: 'salary', label: 'Salary', type: 'income', sort_order: 0 },
+                    { key: 'housing', label: 'Housing', type: 'expense', sort_order: 0 },
                 ],
             };
         }
-        if (url.pathname !== '/budget') throw new Error(`モックに無いパスです: ${path}`);
+        if (url.pathname !== '/budget') throw new Error(`Path not in the mock: ${path}`);
         const month = url.searchParams.get('month') ?? '';
         if (this.recurring && !this.generated.has(month)) {
             this.generated.add(month);
             const { account_id, amount, day } = this.recurring;
-            this.add(`${month}-${day}`, account_id, amount, { title: '定期' });
+            this.add(`${month}-${day}`, account_id, amount, { title: 'Recurring' });
         }
         const mine = url.searchParams.get('scope') !== 'household';
         const visible = (row: Row): boolean =>
@@ -152,10 +152,10 @@ export class Ledger {
 export function sampleLedger(today: string, years: number): Ledger {
     const ledger = new Ledger(today);
     ledger.accounts = [
-        { id: 1, name: '生活費口座', starting_balance: 600_000 },
-        { id: 2, name: '貯蓄用口座', starting_balance: 1_500_000 },
-        { id: 3, name: '投資信託', starting_balance: 300_000 },
-        { id: 4, name: 'クレジットカード', starting_balance: 0 },
+        { id: 1, name: 'Everyday account', starting_balance: 600_000 },
+        { id: 2, name: 'Savings account', starting_balance: 1_500_000 },
+        { id: 3, name: 'Investment funds', starting_balance: 300_000 },
+        { id: 4, name: 'Credit card', starting_balance: 0 },
     ];
     let seed = 7;
     const random = (): number => {

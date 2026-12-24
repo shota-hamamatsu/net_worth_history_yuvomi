@@ -38,14 +38,14 @@ jobs:
               run: |
                   cat > dist/index.html << 'HTML'
                   <!doctype html>
-                  <html lang="ja">
+                  <html lang="en">
                       <head>
                           <meta charset="utf-8" />
                           <meta http-equiv="refresh" content="0; url=dev/" />
-                          <title>資産推移 - プレビュー</title>
+                          <title>Net Worth History - Preview</title>
                       </head>
                       <body>
-                          <a href="dev/">プレビューを開く</a>
+                          <a href="dev/">Open the preview</a>
                       </body>
                   </html>
                   HTML
