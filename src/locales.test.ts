@@ -11,12 +11,12 @@ const load = (locale: string): Record<string, string> =>
     JSON.parse(readFileSync(new URL(`${locale}.json`, DIR), 'utf8'));
 const placeholders = (text = ''): string[] => (text.match(/\{\{\w+\}\}/g) ?? []).sort();
 
-test('27言語すべてがそろっている', () => {
+test('all 27 languages are present', () => {
     const files = readdirSync(DIR).map((name) => name.replace(/\.json$/, ''));
     assert.deepEqual(files.sort(), LOCALES.split(' ').sort());
 });
 
-test('どの言語も、キーと差し込みが英語と一致する', () => {
+test('keys and placeholders match English in every language', () => {
     const en = load('en');
     for (const locale of LOCALES.split(' ')) {
         const data = load(locale);
@@ -28,7 +28,7 @@ test('どの言語も、キーと差し込みが英語と一致する', () => {
     }
 });
 
-test('module.json のメニュー名は翻訳できる', () => {
+test('the menu name in module.json can be translated', () => {
     const manifest = JSON.parse(readFileSync(new URL('../module.json', DIR), 'utf8'));
     assert.ok(manifest.menu.labelKey in load(manifest.i18n.defaultLocale));
 });

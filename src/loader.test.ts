@@ -40,7 +40,7 @@ function assertCorrect(
     }
 }
 
-test('初回: 共有モードは1か月1リクエスト、同時に6件まで', async () => {
+test('first load: shared mode sends one request per month, at most 6 at a time', async () => {
     const ledger = sampleLedger(TODAY, 3);
     ledger.latency = 5;
     const loader = createLoader(ledger.api, '1', new MemoryStore(), clock);
@@ -51,7 +51,7 @@ test('初回: 共有モードは1か月1リクエスト、同時に6件まで', 
     assertCorrect(ledger, result, 12);
 });
 
-test('2回目: 保存した内容をすぐ返し、最近2か月だけ読み直す', async () => {
+test('second load: returns the stored content immediately and refetches only the latest 2 months', async () => {
     const ledger = sampleLedger(TODAY, 3);
     const store = new MemoryStore();
     await createLoader(ledger.api, '1', store, clock).load({ range: 24, signal });
@@ -66,7 +66,7 @@ test('2回目: 保存した内容をすぐ返し、最近2か月だけ読み直�
     assertCorrect(ledger, result, 24);
 });
 
-test('古い月の取引が変わったら気づいて読み直す', async () => {
+test('notices changed transactions in an older month and refetches', async () => {
     const ledger = sampleLedger(TODAY, 3);
     const store = new MemoryStore();
     await createLoader(ledger.api, '1', store, clock).load({ range: 12, signal });
@@ -75,7 +75,7 @@ test('古い月の取引が変わったら気づいて読み直す', async () =>
     assertCorrect(ledger, result, 12);
 });
 
-test('月が替わっても、保存した内容を使って正しく計算する', async () => {
+test('calculates correctly from the stored content after the month changes', async () => {
     const ledger = sampleLedger('2026-08-20', 3);
     const later = ledger.rows.filter((row) => row.date > TODAY);
     ledger.rows = ledger.rows.filter((row) => row.date <= TODAY);
@@ -88,14 +88,14 @@ test('月が替わっても、保存した内容を使って正しく計算す�
     assertCorrect(ledger, await next.load({ range: 12, signal }), 12);
 });
 
-test('開いた月に定期取引が作られても残高が合う', async () => {
+test('balances match even when opening a month creates recurring transactions', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.recurring = { account_id: 1, amount: -7000, day: '05' };
     const loader = createLoader(ledger.api, '1', new MemoryStore(), clock);
     assertCorrect(ledger, await loader.load({ range: 6, signal }), 6);
 });
 
-test('期間を延ばすと不足分だけ、再読み込みは全部を読む', async () => {
+test('extending the period loads only the missing months, and reloading loads everything', async () => {
     const ledger = sampleLedger(TODAY, 3);
     const loader = createLoader(ledger.api, '1', new MemoryStore(), clock);
     await loader.load({ range: 12, signal });
@@ -107,7 +107,7 @@ test('期間を延ばすと不足分だけ、再読み込みは全部を読む',
     assert.equal(budgetCalls(ledger).length, 24);
 });
 
-test('個人別モード: 自分の非公開と家族の共有を重複なく合わせる', async () => {
+test('personal mode: combines own private and shared household transactions without duplicates', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.mode = 'personal';
     ledger.add('2026-06-02', 1, 11, { visibility: 'private' });
@@ -118,7 +118,7 @@ test('個人別モード: 自分の非公開と家族の共有を重複なく合
     assertCorrect(ledger, result, 6);
 });
 
-test('別の利用者や壊れたキャッシュは使わない', async () => {
+test('does not use a corrupted cache or one from another user', async () => {
     const ledger = sampleLedger(TODAY, 1);
     const store = new MemoryStore();
     await createLoader(ledger.api, '1', store, clock).load({ range: 6, signal });
@@ -127,7 +127,7 @@ test('別の利用者や壊れたキャッシュは使わない', async () => {
     assert.equal(createLoader(ledger.api, '1', store, clock).cached(), null);
 });
 
-test('保存する内容に取引名を含めない', async () => {
+test('does not store transaction names', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.add('2026-06-01', 1, 5, { title: '秘密の買い物' });
     const store = new MemoryStore();
@@ -135,7 +135,7 @@ test('保存する内容に取引名を含めない', async () => {
     assert.ok(!store.getItem(CACHE_KEY)?.includes('秘密'));
 });
 
-test('途中経過は新しい月から正しい値で届く', async () => {
+test('partial results arrive from the newest month with correct values', async () => {
     const ledger = sampleLedger(TODAY, 2);
     ledger.latency = 2;
     let calls = 0;
@@ -150,7 +150,7 @@ test('途中経過は新しい月から正しい値で届く', async () => {
     assert.ok(calls > 10);
 });
 
-test('失敗は伝え、中断もできる', async () => {
+test('reports failures and can be aborted', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.failures = [{ status: 500, message: 'HTTP 500' }];
     const loader = createLoader(ledger.api, '1', null, clock);
@@ -161,7 +161,7 @@ test('失敗は伝え、中断もできる', async () => {
     await assert.rejects(running);
 });
 
-test('1か月でも失敗したら残りを中断し、その後は進捗を知らせない', async () => {
+test('aborts the rest if any month fails, and reports no progress afterward', async () => {
     const ledger = sampleLedger(TODAY, 3);
     ledger.latency = 5;
     const { get } = ledger.api;
@@ -176,7 +176,7 @@ test('1か月でも失敗したら残りを中断し、その後は進捗を知�
     assert.deepEqual([calls, ledger.requests.length], before);
 });
 
-test('読み込みに失敗しても、前回の内容から計算した残高は変わらない', async () => {
+test('a failed load does not change balances calculated from the previous content', async () => {
     const ledger = sampleLedger(TODAY, 1);
     const store = new MemoryStore();
     const first = createLoader(ledger.api, '1', store, clock);
@@ -200,14 +200,14 @@ test('読み込みに失敗しても、前回の内容から計算した残高�
     assert.deepEqual(buildView(cached, 6), expected);
 });
 
-test('429 は待ってから再試行する', async () => {
+test('waits and retries on 429', async () => {
     const ledger = sampleLedger(TODAY, 1);
     ledger.failures = [{ status: 429, message: 'Too many requests' }];
     const loader = createLoader(ledger.api, '1', null, clock);
     assertCorrect(ledger, await loader.load({ range: 6, signal }), 6);
 });
 
-test('10年分でもキャッシュは localStorage の上限より十分小さい', async () => {
+test('the cache stays well below the localStorage limit even for 10 years', async () => {
     const ledger = sampleLedger(TODAY, 10);
     const store = new MemoryStore();
     await createLoader(ledger.api, '1', store, clock).load({ range: 120, signal });

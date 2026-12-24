@@ -36,7 +36,7 @@ const account = (id: number, balance: number) => ({
     currency: null,
 });
 
-test('日付: 月末・うるう年・年またぎ', () => {
+test('dates: end of month, leap years, and crossing years', () => {
     assert.equal(monthEnd('2024-02'), '2024-02-29');
     assert.equal(monthEnd('2026-02'), '2026-02-28');
     assert.equal(shiftDate('2026-01-01', -1), '2025-12-31');
@@ -45,7 +45,7 @@ test('日付: 月末・うるう年・年またぎ', () => {
     assert.equal(isValidDate(''), false);
 });
 
-test('集計: 同じ日・口座をまとめ、未確定と口座なしを除く', () => {
+test('totals: groups by day and account, excluding unconfirmed transactions and those without an account', () => {
     const data = month(
         entry('2026-03-01', 100),
         entry('2026-03-01', -30),
@@ -78,7 +78,7 @@ const snapshot: Snapshot = {
     ]),
 };
 
-test('残高: 今日の残高から取引をさかのぼる', () => {
+test("balances: works backward through transactions from today's balance", () => {
     const totals = balancesAt(snapshot, [
         '2026-02-27',
         '2026-02-28',
@@ -95,7 +95,7 @@ test('残高: 今日の残高から取引をさかのぼる', () => {
     ]);
 });
 
-test('月ごとの表示: 取引が無い古い月は省き、最初の月の増減も出せる', () => {
+test('monthly view: omits older months without transactions and still gives the change for the first month', () => {
     const view = buildView(snapshot, 12);
     assert.deepEqual(
         view?.points.map((point) => point.date),
@@ -105,14 +105,14 @@ test('月ごとの表示: 取引が無い古い月は省き、最初の月の増
     assert.equal(view?.previous.total, 550);
 });
 
-test('今月の表示: 1日から今日まで。基準は前月末', () => {
+test('this month view: from the 1st through today, based on the end of last month', () => {
     const view = buildView(snapshot, 1);
     assert.equal(view?.points.length, 15);
     assert.equal(view?.previous.date, '2026-02-28');
     assert.equal(view?.points.at(-1)?.total, 800);
 });
 
-test('途中までしか読めていないときは、つながっている月だけ使う', () => {
+test('uses only the contiguous months when loading is incomplete', () => {
     const months = new Map(snapshot.months);
     months.delete('2026-02');
     assert.equal(loadedMonths(months, snapshot.today), 1);
@@ -120,7 +120,7 @@ test('途中までしか読めていないときは、つながっている月�
     assert.equal(buildView({ ...snapshot, months: new Map() }, 12), null);
 });
 
-test('口座未設定の取引が先にある場合を見分ける', () => {
+test('detects earlier transactions without an account', () => {
     const months = new Map(snapshot.months);
     months.set('2026-01', month(entry('2026-01-05', 1, { account_id: null })));
     const view = buildView({ ...snapshot, months }, 12);
@@ -128,7 +128,7 @@ test('口座未設定の取引が先にある場合を見分ける', () => {
     assert.equal(view?.firstLinkedMonth, '2026-02');
 });
 
-test('目盛り: 0を含み、マイナスも範囲に入る', () => {
+test('ticks: include 0 and cover negative values', () => {
     assert.deepEqual(niceTicks([4_200_000], 5), [0, 1e6, 2e6, 3e6, 4e6, 5e6]);
     assert.deepEqual(niceTicks([-120, 300], 3), [-200, 0, 200, 400]);
     assert.deepEqual(niceTicks([0], 5), [0, 1]);
@@ -136,7 +136,7 @@ test('目盛り: 0を含み、マイナスも範囲に入る', () => {
     assert.ok((all[0] ?? 0) <= -88_000 && (all.at(-1) ?? -1) >= 0);
 });
 
-test('金額の入力', () => {
+test('amount input', () => {
     assert.equal(parseYen('1,250,000'), 1250000);
     assert.equal(parseYen('１２５００００円'), 1250000);
     assert.equal(parseYen('￥-5,000'), -5000);
