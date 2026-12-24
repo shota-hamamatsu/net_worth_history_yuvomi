@@ -1,31 +1,31 @@
-# 仕様: ワンコマンドでの追加・更新
+# Spec: Install and update with one command
 
-サーバー上で 1 つのコマンドを実行し、モジュールを `main` の最新にする。追加も更新も同じコマンドで行う。
+Run a single command on the server to bring the module to the latest `main`. The same command both installs and updates.
 
-## 対象ファイル
+## Target files
 
-- `deploy/install.sh`（新規。POSIX sh）
-- `README.md`: 手順
+- `deploy/install.sh` (new, POSIX sh)
+- `README.md`: instructions
 
-## 前提
+## Prerequisites
 
-- yuvomi の `docker-compose.yml` があるフォルダで実行する。モジュールの置き場所は `./modules`。別の場所なら引数で渡す。
-- サーバーに `curl` と `tar` がある。`git`、Node.js、このリポジトリの clone は不要。
+- Run it in the folder that contains yuvomi's `docker-compose.yml`. Modules are located in `./modules`. If they are elsewhere, pass the location as an argument.
+- The server has `curl` and `tar`. `git`, Node.js, and a clone of this repository are not needed.
 
-## 動作
+## Behavior
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shota-hamamatsu/net_worth_history_yuvomi/main/deploy/install.sh | sudo sh
 ```
 
-1. モジュールの置き場所があるか調べる。無ければ何も変えずに終了コード 1 で止まる。
-2. GitHub の `main.tar.gz` を一時フォルダに取得・展開する。
-3. `net-worth-history/` に上書きする（無ければ作る）。既にあるほかのファイル（yuvomi の `.yuvomi-install.json` など）は消さない。
-4. 入れた場所とバージョンを表示する。
+1. Check that the modules location exists. If it does not, stop with exit code 1 without changing anything.
+2. Download GitHub's `main.tar.gz` to a temporary folder and extract it.
+3. Overwrite `net-worth-history/` (create it if it does not exist). Other existing files (such as yuvomi's `.yuvomi-install.json`) are not deleted.
+4. Show the install location and version.
 
-yuvomi は実行中にモジュールを読み直すため、再起動しない。このモジュールはサーバーにデータを持たないため、バックアップもしない。
+yuvomi reloads modules while running, so it is not restarted. This module keeps no data on the server, so no backup is made either.
 
-## 受け入れ条件
+## Acceptance criteria
 
-- 未導入なら追加、導入済みなら更新され、`.yuvomi-install.json` は残る。
-- 置き場所が無いとき、取得に失敗したときは、何も変えずに 0 以外で終わる。
+- The module is installed if missing and updated if already installed, and `.yuvomi-install.json` is kept.
+- If the location does not exist or the download fails, the script exits with a nonzero code without changing anything.

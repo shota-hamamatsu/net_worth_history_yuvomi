@@ -1,93 +1,93 @@
 # net_worth_history_yuvomi
 
-[yuvomi](https://github.com/ulsklyc/yuvomi) に「資産推移」画面を追加するモジュールです。家計簿の口座残高と取引から、世帯総資産と口座ごとの推移を表示します。サーバー側の追加サービスは不要です。
+A module that adds a "Net Worth History" page to [yuvomi](https://github.com/ulsklyc/yuvomi). It uses the account balances and transactions in the budget to show how your household net worth and each account have changed over time. No additional server-side service is needed.
 
-**[プレビューを試す](https://shota-hamamatsu.github.io/net_worth_history_yuvomi/dev/)**（架空のデータで動きます。実際の家計簿にはつながりません）
+**[Try the preview](https://shota-hamamatsu.github.io/net_worth_history_yuvomi/dev/)** (it runs on fictional data and does not connect to your real budget)
 
-## 機能
+## Features
 
-- **資産推移グラフ** — 今月（日ごと）・6か月・1年・2年・3年・5年・10年。選んだ期間は次回も使われます。
-- **増減** — 世帯総資産の前月比（今月は前日比）を棒グラフで表示します。グラフに触れると、口座ごとの金額と増減が出ます。
-- **口座カード** — 押すとグラフの線を表示・非表示にできます。
-- **表** — グラフと同じ内容を金額で確認できます。
-- **残高を記録** — 指定日の残高を入れると、帳簿との差額を確認してから通常の取引として登録します。
-- **27言語** — yuvomi の表示言語に合わせて、文言・日付・数値の書き方が切り替わります。
+- **Net worth chart** — This month (by day), 6 months, 1 year, 2 years, 3 years, 5 years, or 10 years. The selected period is remembered for next time.
+- **Changes** — A bar chart shows the month-over-month change in household net worth (day-over-day for this month). Touch the chart to see the amount and change for each account.
+- **Account cards** — Press a card to show or hide its line in the chart.
+- **Table** — Shows the same content as the chart as amounts.
+- **Record balance** — Enter the balance on a given date, check the difference from the ledger, and save it as a regular transaction.
+- **27 languages** — Text, dates, and number formats follow yuvomi's display language.
 
-日本語と英語以外の翻訳は機械翻訳と同程度の品質です。誤りがあれば Issue で知らせてください。yuvomi 2.101.1 はモジュールの `pt-BR` と `zh-Hant` の翻訳を読み込まないため、この2言語は yuvomi が対応するまで英語で表示されます。
+Translations other than Japanese and English are roughly machine-translation quality. If you find a mistake, please open an issue. yuvomi 2.101.1 does not load a module's `pt-BR` and `zh-Hant` translations, so these two languages are shown in English until yuvomi supports them.
 
-## インストール・更新
+## Install and update
 
-モジュールIDは v1 と同じなので、以前の版は置き換わります。
+The module ID is the same as in v1, so this replaces any earlier version.
 
-### コマンド一つで（おすすめ）
+### With a single command (recommended)
 
-yuvomi の `docker-compose.yml` があるフォルダで実行します。追加も更新も同じコマンドです。
+Run this in the folder that contains yuvomi's `docker-compose.yml`. The same command both installs and updates.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shota-hamamatsu/net_worth_history_yuvomi/main/deploy/install.sh | sudo sh
 ```
 
-`main` の最新版を取得し、`modules/net-worth-history/` に上書きします。サーバーに必要なのは `curl` と `tar` だけで、yuvomi の再起動も `MODULES_ALLOW_WEB_INSTALL` の設定も不要です。終わったらブラウザでページを再読み込みしてください。
+It downloads the latest version from `main` and overwrites `modules/net-worth-history/`. The server only needs `curl` and `tar`; you do not need to restart yuvomi or set `MODULES_ALLOW_WEB_INSTALL`. When it finishes, reload the page in your browser.
 
-モジュールの置き場所が `./modules` でない場合（`.env` で `MODULES_DIR` を変えているなど）は、末尾で指定します。
+If your modules are not in `./modules` (for example, because you changed `MODULES_DIR` in `.env`), specify the location at the end.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/shota-hamamatsu/net_worth_history_yuvomi/main/deploy/install.sh | sudo sh -s -- /path/to/modules
 ```
 
-新しく追加した場合は、すぐに有効になります。更新の場合は、有効・無効の状態がそのまま残ります。
+A new installation is enabled immediately. An update keeps the module's current enabled or disabled state.
 
-コマンドや手動コピーで追加したものは、yuvomi の画面（GitHub の URL・zip）からは更新できません。次からも同じコマンドで更新してください。
+A module added with the command or by manual copy cannot be updated from the yuvomi UI (GitHub URL or zip). Keep using the same command for later updates.
 
-### GitHub の URL から
+### From a GitHub URL
 
-入れた直後は無効です（更新のときも）。管理者が設定 → モジュールで有効化してください。
+The module is disabled right after installation (and after updates). An administrator needs to enable it under Settings → Modules.
 
-設定 → モジュールの「カスタムモジュールを追加」に次の URL を入れます。更新するときも同じ URL で入れ直します。
+Enter the following URL in "Add custom module" under Settings → Modules. To update, install again with the same URL.
 
 ```text
 https://github.com/shota-hamamatsu/net_worth_history_yuvomi/tree/main/modules/net-worth-history
 ```
 
-yuvomi のサーバーに `MODULES_ALLOW_WEB_INSTALL=true` の設定が必要です。
+The yuvomi server must have `MODULES_ALLOW_WEB_INSTALL=true` set.
 
-### zip から
+### From a zip file
 
-`npm run package` で、コミット済みの内容から `net-worth-history.zip` を作り、同じ画面からアップロードします。こちらも `MODULES_ALLOW_WEB_INSTALL=true` と、入れた後の有効化が必要です。
+Run `npm run package` to create `net-worth-history.zip` from the committed content, then upload it from the same page. This also requires `MODULES_ALLOW_WEB_INSTALL=true` and enabling the module after installation.
 
-### 手動でコピー
+### Manual copy
 
-`modules/net-worth-history/` を yuvomi の `modules/` フォルダにコピーします。上の設定は不要です。
+Copy `modules/net-worth-history/` into yuvomi's `modules/` folder. The setting above is not needed.
 
-## 開発
+## Development
 
-Node.js 22.12 以降が必要です。
+Node.js 22.12 or later is required.
 
 ```bash
 npm install
-npm run dev      # http://localhost:5173/dev/ 架空データのプレビュー（yuvomi 不要）
-npm run check    # ESLint・Prettier・型・テスト
-npm run build    # modules/net-worth-history/index.js を作る
-npm run build:pages  # プレビューを dist/ に作る（main へのプッシュで自動公開）
-npm run package  # 配布用 zip（コミット済みの内容が対象）
+npm run dev      # http://localhost:5173/dev/ preview with fictional data (yuvomi not needed)
+npm run check    # ESLint, Prettier, type check, and tests
+npm run build    # build modules/net-worth-history/index.js
+npm run build:pages  # build the preview into dist/ (published automatically on push to main)
+npm run package  # zip for distribution (built from the committed content)
 ```
 
-| パス | 内容 |
+| Path | Contents |
 | --- | --- |
-| `src/logic.ts` | 日付・残高・目盛りの計算（純粋関数） |
-| `src/loader.ts` | APIからの読み込みとキャッシュ |
-| `src/adjust.ts` | 残高調整の計算と登録 |
-| `src/index.ts` / `chart.ts` / `dialog.ts` / `dom.ts` | 画面 |
-| `src/i18n.ts` / `keys.ts` | 翻訳と、日付・数値の書式 |
-| `dev/` | プレビューと、テスト共用の模擬家計簿 |
-| `modules/net-worth-history/` | yuvomi に入れるファイル。`index.js` はビルド結果だが、ビルドなしで導入できるようコミットする |
-| `deploy/install.sh` | 追加・更新のスクリプト |
-| `docs/specs/` | 仕様 |
+| `src/logic.ts` | Date, balance, and axis tick calculations (pure functions) |
+| `src/loader.ts` | Loading from the API and caching |
+| `src/adjust.ts` | Calculating and saving balance adjustments |
+| `src/index.ts` / `chart.ts` / `dialog.ts` / `dom.ts` | UI |
+| `src/i18n.ts` / `keys.ts` | Translations, and date and number formats |
+| `dev/` | The preview, and a mock ledger shared with the tests |
+| `modules/net-worth-history/` | The files to install in yuvomi. `index.js` is build output, but it is committed so the module can be installed without building |
+| `deploy/install.sh` | Install and update script |
+| `docs/specs/` | Specs |
 
-## 知っておくこと
+## Good to know
 
-- 「残高を記録」で登録される取引の名前は、どの言語でも日本語です。過去の調整を見分ける目印のため、翻訳していません。
-- 残高調整は通常の収入・支出として登録されるため、yuvomi の統計に含まれます。カテゴリは収入・支出それぞれの先頭が使われます（登録前に表示されます）。
-- 読み込みを速くするため、口座名・残高・日ごとの増減額をブラウザの localStorage に保存します。取引名は保存しません。
-- 円以外の口座は為替換算せずに合計し、画面に注意を出します。
-- 家計簿が個人別モードの場合、1か月あたり2回の読み込みが必要です。10年表示の初回は yuvomi の上限（1分300回）に近づき、待ち時間が出ることがあります。
+- Transactions saved with "Record balance" have a Japanese name in every language. The name is not translated because it is the marker used to recognize past adjustments.
+- Balance adjustments are saved as regular income or expenses, so they are included in yuvomi's statistics. The first income or expense category is used (it is shown before saving).
+- To load faster, account names, balances, and daily changes are stored in the browser's localStorage. Transaction names are not stored.
+- Accounts in currencies other than yen are added up without conversion, and a warning is shown on the page.
+- If the budget is in personal mode, each month requires two requests. The first load of the 10-year view comes close to yuvomi's limit (300 requests per minute), so you may have to wait.

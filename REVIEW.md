@@ -1,52 +1,52 @@
 # REVIEW.md
 
-このファイルは、生成・作成されたコードをレビューするときの観点をまとめたものです。
-開発の流れ（計画 → 実装 → レビュー → 採用）は `CLAUDE.md` を参照してください。
+This file lists what to check when reviewing generated or written code.
+For the development flow (plan → implement → review → adopt), see `CLAUDE.md`.
 
-## 1. 仕様との整合
+## 1. Consistency with the spec
 
-- `docs/specs/<機能名>.md` の入出力・対象ファイル・受け入れ条件と実装が一致しているか。
-- 仕様書に無い機能、無い引数、無い画面・設定項目が追加されていないか。
-- **1つの実装には1つの機能だけを載せているか。** 1回の変更で複数の機能（例: 表示と残高調整の同時変更など）を混ぜていないか。
-  - 仕様書が対象とする機能以外の処理が含まれていれば指摘する。
-  - 無関係なリファクタや整形の差分が混ざっていないかも確認する。
+- Does the implementation match the inputs and outputs, target files, and acceptance criteria in `docs/specs/<feature-name>.md`?
+- Have any features, arguments, pages, or settings been added that are not in the spec?
+- **Does each implementation contain only one feature?** Does a single change mix several features (for example, changing the display and balance adjustment at the same time)?
+  - Point out any processing outside the feature the spec covers.
+  - Also check that no unrelated refactoring or formatting diffs are mixed in.
 
-## 2. フォーマットと静的解析（linter / formatter）
+## 2. Formatting and static analysis (linter / formatter)
 
-役割は次のとおりです。ESLint は問題の検出、Prettier は整形を担当します。
+The roles are as follows: ESLint detects problems, and Prettier handles formatting.
 
-- `npm run lint`（ESLint）でエラー・警告が出ていないか。
-- `npm run format:check`（Prettier）で整形ずれが無いか。
-- `npm run typecheck` でエラー・警告が出ていないか。
-- ESLint の警告を `eslint-disable` などで消す場合は、理由を明記しているか（理由の無い無効化は指摘する）。
-- 整形の差分（インデント、改行、クォートなど）が変更範囲以外に広がっていないか。
-- 整形は Prettier に任せる。ESLint 側で整形ルールを追加・有効化していないか（`eslint-config-prettier` で無効化済み）。
+- Does `npm run lint` (ESLint) report no errors or warnings?
+- Does `npm run format:check` (Prettier) report no formatting differences?
+- Does `npm run typecheck` report no errors or warnings?
+- If an ESLint warning is suppressed with `eslint-disable` or similar, is the reason stated? (Point out any suppression without a reason.)
+- Have formatting diffs (indentation, line breaks, quotes, and so on) spread beyond the scope of the change?
+- Leave formatting to Prettier. Have any formatting rules been added or enabled in ESLint? (They are disabled by `eslint-config-prettier`.)
 
-## 3. バグ
+## 3. Bugs
 
-- 境界値（0 件、0 円、同日の複数イベント、月末・年末、閏年など）が処理されているか。
-- null / undefined、空配列、空文字の扱いが仕様どおりか。
-- 非同期処理の待ち忘れ、例外の握りつぶしがないか。
-- 既存の機能や `modules/` 以下の出力に副作用を与えていないか。
+- Are boundary values handled (zero items, 0 yen, multiple events on the same day, end of month or year, leap years, and so on)?
+- Are null / undefined, empty arrays, and empty strings handled as specified?
+- Are there any missing awaits in asynchronous code, or swallowed exceptions?
+- Are there any side effects on existing features or on the output under `modules/`?
 
-## 4. 金額計算（残高・差額）
+## 4. Amount calculations (balances and differences)
 
-- 金額計算ロジックには、テストケースで検証済みのものだけを採用する。テストが無い計算は採用しない。
-- テストは正常系に加えて、境界値、端数処理（切り捨て・四捨五入の仕様どおりか）、マイナス値や 0 の扱いを含んでいるか。
-- 未確定の取引・未来の取引・口座が未設定の取引が、yuvomi の `current_balance` と同じ条件で除かれているか。
-- 残高調整の計算に、キャッシュではなくサーバーから取り直した取引を使っているか。
-- 書き込み（POST / PUT / DELETE）の前に、利用者が差額を確認しているか。
+- Adopt only amount calculation logic that has been verified with test cases. Do not adopt calculations without tests.
+- In addition to normal cases, do the tests cover boundary values, rounding (truncation or rounding half up, as specified), and negative and zero values?
+- Are unconfirmed transactions, future transactions, and transactions without an account excluded under the same conditions as yuvomi's `current_balance`?
+- Do balance adjustment calculations use transactions freshly fetched from the server rather than the cache?
+- Does the user confirm the difference before any write (POST / PUT / DELETE)?
 
-## 5. セキュリティと個人情報
+## 5. Security and personal information
 
-- ブラウザに保存するキャッシュへ、取引名などの不要な情報を含めていないか。
-- 認証情報・APIキー・トークン・ユーザーの個人データ（氏名、メールアドレス、口座情報など）が、コード、テストデータ、コメント、ログに含まれていないか。
-- 外部入力（ファイル、フォーム、API 応答）を検証せずに使っていないか。
-- 出力を HTML に埋め込む箇所で、エスケープ漏れによる XSS のリスクがないか。
-- 外部への通信や外部スクリプトの読み込みが、仕様に無いのに追加されていないか。
+- Does the cache stored in the browser contain unnecessary information such as transaction names?
+- Do code, test data, comments, or logs contain credentials, API keys, tokens, or users' personal data (names, email addresses, account information, and so on)?
+- Is external input (files, forms, API responses) used without validation?
+- Where output is embedded in HTML, is there any XSS risk from missing escaping?
+- Has any external communication or loading of external scripts been added that is not in the spec?
 
-## 6. 採用の前提
+## 6. Conditions for adoption
 
-- 生成ツールの出力をそのまま採用せず、上記の観点で確認してから採用する。
-- 生成物は作業ツリーに直接上書きせず、一時ファイルに出力してから確認する。
-- 指摘のあった項目は修正し、再度レビューを通してから採用する（`CLAUDE.md` の手順 2 に戻す）。
+- Do not adopt the output of generation tools as is. Check it against the points above first.
+- Do not overwrite the working tree directly with generated output. Write it to a temporary file and check it first.
+- Fix any items pointed out and pass review again before adopting (go back to step 2 in `CLAUDE.md`).

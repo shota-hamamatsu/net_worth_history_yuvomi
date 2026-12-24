@@ -1,12 +1,12 @@
-# GitHub Pages でのプレビュー公開
+# Publishing the preview on GitHub Pages
 
-対象: `vite.pages.config.ts`、`.github/workflows/pages.yml`、`package.json`、`tsconfig.json`、`README.md`
+Target files: `vite.pages.config.ts`, `.github/workflows/pages.yml`, `package.json`, `tsconfig.json`, `README.md`
 
-- `npm run build:pages` で `dev/` を `dist/` に静的ビルドする。
-- main へのプッシュごとに GitHub Actions が公開する。
-- データは `dev/ledger.ts` の架空のものだけを使い、yuvomi には接続しない。
+- `npm run build:pages` builds `dev/` as a static site into `dist/`.
+- GitHub Actions publishes it on every push to main.
+- It uses only the fictional data in `dev/ledger.ts` and does not connect to yuvomi.
 
-## 受け入れ条件
+## Acceptance criteria
 
-- `https://shota-hamamatsu.github.io/net_worth_history_yuvomi/dev/` でグラフが表示され、残高の記録を試せる。
-- ルートの URL からは `dev/` に移動する。
+- The chart is shown at `https://shota-hamamatsu.github.io/net_worth_history_yuvomi/dev/`, and recording a balance can be tried out.
+- The root URL redirects to `dev/`.
