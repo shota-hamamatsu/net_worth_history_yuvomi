@@ -14,9 +14,31 @@
 
 ## インストール・更新
 
-どの方法でも、入れた直後は無効です。管理者が yuvomi の設定 → モジュールで有効化してください。モジュールIDは v1 と同じなので、以前の版は置き換わります。
+モジュールIDは v1 と同じなので、以前の版は置き換わります。
+
+### コマンド一つで（おすすめ）
+
+yuvomi の `docker-compose.yml` があるフォルダで実行します。追加も更新も同じコマンドです。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shota-hamamatsu/net_worth_history_yuvomi/main/deploy/install.sh | sudo sh
+```
+
+`main` の最新版を取得し、`modules/net-worth-history/` に上書きします。サーバーに必要なのは `curl` と `tar` だけで、yuvomi の再起動も `MODULES_ALLOW_WEB_INSTALL` の設定も不要です。終わったらブラウザでページを再読み込みしてください。
+
+モジュールの置き場所が `./modules` でない場合（`.env` で `MODULES_DIR` を変えているなど）は、末尾で指定します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shota-hamamatsu/net_worth_history_yuvomi/main/deploy/install.sh | sudo sh -s -- /path/to/modules
+```
+
+新しく追加した場合は、すぐに有効になります。更新の場合は、有効・無効の状態がそのまま残ります。
+
+コマンドや手動コピーで追加したものは、yuvomi の画面（GitHub の URL・zip）からは更新できません。次からも同じコマンドで更新してください。
 
 ### GitHub の URL から
+
+入れた直後は無効です（更新のときも）。管理者が設定 → モジュールで有効化してください。
 
 設定 → モジュールの「カスタムモジュールを追加」に次の URL を入れます。更新するときも同じ URL で入れ直します。
 
@@ -28,7 +50,7 @@ yuvomi のサーバーに `MODULES_ALLOW_WEB_INSTALL=true` の設定が必要で
 
 ### zip から
 
-`npm run package` で、コミット済みの内容から `net-worth-history.zip` を作り、同じ画面からアップロードします。こちらも `MODULES_ALLOW_WEB_INSTALL=true` が必要です。
+`npm run package` で、コミット済みの内容から `net-worth-history.zip` を作り、同じ画面からアップロードします。こちらも `MODULES_ALLOW_WEB_INSTALL=true` と、入れた後の有効化が必要です。
 
 ### 手動でコピー
 
@@ -55,6 +77,7 @@ npm run package  # 配布用 zip（コミット済みの内容が対象）
 | `src/index.ts` / `chart.ts` / `dialog.ts` / `dom.ts` | 画面 |
 | `dev/` | プレビューと、テスト共用の模擬家計簿 |
 | `modules/net-worth-history/` | yuvomi に入れるファイル。`index.js` はビルド結果だが、ビルドなしで導入できるようコミットする |
+| `deploy/install.sh` | 追加・更新のスクリプト |
 | `docs/specs/` | 仕様 |
 
 ## 知っておくこと
