@@ -2,6 +2,8 @@
 
 [yuvomi](https://github.com/ulsklyc/yuvomi) に「資産推移」画面を追加するモジュールです。家計簿の口座残高と取引から、世帯総資産と口座ごとの推移を表示します。サーバー側の追加サービスは不要です。
 
+**[プレビューを試す](https://shota-hamamatsu.github.io/net_worth_history_yuvomi/dev/)**（架空のデータで動きます。実際の家計簿にはつながりません）
+
 ## 機能
 
 - **資産推移グラフ** — 今月（日ごと）・6か月・1年・2年・3年・5年・10年。選んだ期間は次回も使われます。
@@ -41,6 +43,7 @@ npm install
 npm run dev      # http://localhost:5173/dev/ 架空データのプレビュー（yuvomi 不要）
 npm run check    # ESLint・Prettier・型・テスト
 npm run build    # modules/net-worth-history/index.js を作る
+npm run build:pages  # プレビューを dist/ に作る（main へのプッシュで自動公開）
 npm run package  # 配布用 zip（コミット済みの内容が対象）
 ```
 

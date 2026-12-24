@@ -15,5 +15,5 @@
             "/api.js": ["./src/types/api.d.ts"]
         }
     },
-    "include": ["src", "dev", "vite.config.ts", "vite.dev.config.ts"]
+    "include": ["src", "dev", "vite.config.ts", "vite.dev.config.ts", "vite.pages.config.ts"]
 }
