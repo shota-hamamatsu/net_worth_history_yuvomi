@@ -12,7 +12,25 @@
 
 ## インストール・更新
 
-`npm run package` で、コミット済みの内容から `net-worth-history.zip` を作ります。yuvomi の設定 → モジュールからアップロードして有効化してください（モジュールIDは v1 と同じなので置き換えになります）。`modules/net-worth-history/` を yuvomi の `modules/` にコピーしても使えます。
+どの方法でも、入れた直後は無効です。管理者が yuvomi の設定 → モジュールで有効化してください。モジュールIDは v1 と同じなので、以前の版は置き換わります。
+
+### GitHub の URL から
+
+設定 → モジュールの「カスタムモジュールを追加」に次の URL を入れます。更新するときも同じ URL で入れ直します。
+
+```text
+https://github.com/shota-hamamatsu/net_worth_history_yuvomi/tree/main/modules/net-worth-history
+```
+
+yuvomi のサーバーに `MODULES_ALLOW_WEB_INSTALL=true` の設定が必要です。
+
+### zip から
+
+`npm run package` で、コミット済みの内容から `net-worth-history.zip` を作り、同じ画面からアップロードします。こちらも `MODULES_ALLOW_WEB_INSTALL=true` が必要です。
+
+### 手動でコピー
+
+`modules/net-worth-history/` を yuvomi の `modules/` フォルダにコピーします。上の設定は不要です。
 
 ## 開発
 
