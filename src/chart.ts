@@ -1,5 +1,15 @@
 // 資産推移（折れ線）と増減（棒）を、横軸をそろえて1つのSVGに描く。
-import { axisLabel, dateLabel, el, monthLabel, signedYen, svg, trend, yen } from './dom.ts';
+import { el, svg, trend } from './dom.ts';
+import {
+    axisLabel,
+    dateLabel,
+    monthLabel,
+    shortDay,
+    shortMonth,
+    signedYen,
+    tr,
+    yen,
+} from './i18n.ts';
 import { type View, niceTicks, valueOf } from './logic.ts';
 
 export interface Series {
@@ -14,7 +24,16 @@ const TOP = 12;
 const GAP = 40;
 const BOTTOM = 26;
 const HEIGHT = TOP + LINE_HEIGHT + GAP + BAR_HEIGHT + BOTTOM;
-const MIN_LABEL_WIDTH = 46;
+const LABEL_GAP = 14;
+
+const canvas = document.createElement('canvas').getContext('2d');
+
+/** 軸の文字（12px）の幅。言語によって大きく違うため実際に測る。 */
+function textWidth(text: string): number {
+    if (!canvas) return text.length * 9;
+    canvas.font = `12px ${getComputedStyle(document.body).fontFamily}`;
+    return canvas.measureText(text).width;
+}
 
 /**
  * 目盛りと、縦軸の下端。わずかなマイナス（カード払いなど）のために目盛り1つ分の余白を
@@ -37,7 +56,7 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
     const [lineTicks, lineMin] = axis(values, 5);
     const [barTicks, barMin] = axis(deltas, 3);
     const labels = [...lineTicks, ...barTicks].map(axisLabel);
-    const left = Math.max(...labels.map((label) => label.length)) * 8 + 14;
+    const left = Math.max(...labels.map(textWidth)) + 18;
     const band = (width - left - 12) / points.length;
     const x = (i: number): number => left + band * (i + 0.5);
     const scale = (ticks: number[], min: number, top: number, height: number) => {
@@ -55,7 +74,7 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
         viewBox: `0 0 ${width} ${HEIGHT}`,
         role: 'img',
         tabindex: 0,
-        'aria-label': `資産推移と${daily ? '前日比' : '前月比'}のグラフ。左右の矢印キーで各時点の値を表示します。`,
+        'aria-label': tr('chart.aria'),
     });
     const grid = (ticks: number[], y: (value: number) => number): void => {
         for (const tick of ticks) {
@@ -81,22 +100,21 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
         svg(
             'text',
             { class: 'nwh-axis nwh-axis--title', x: left, y: barTop - 14 },
-            `世帯総資産の${daily ? '前日比' : '前月比'}`,
+            `${tr('total')} – ${tr(daily ? 'delta.daily' : 'delta.monthly')}`,
         ),
     );
 
     // 右端（現在）から等間隔に、重ならない数だけ日付を出す
-    const every = Math.max(1, Math.ceil(MIN_LABEL_WIDTH / band));
+    const dayText = daily ? shortDay : shortMonth;
+    const labelWidth = Math.max(...points.map(({ date }) => textWidth(dayText(date))));
+    const every = Math.max(1, Math.ceil((labelWidth + LABEL_GAP) / band));
     points.forEach(({ date }, i) => {
         if ((points.length - 1 - i) % every !== 0) return;
-        const text = daily
-            ? `${Number(date.slice(5, 7))}/${Number(date.slice(8))}`
-            : `${date.slice(2, 4)}/${Number(date.slice(5, 7))}`;
         chart.append(
             svg(
                 'text',
                 { class: 'nwh-axis', x: x(i), y: HEIGHT - 6, 'text-anchor': 'middle' },
-                text,
+                dayText(date),
             ),
         );
     });
@@ -137,6 +155,9 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
     });
 
     const tooltip = el('div', 'nwh-tooltip');
+    // グラフは常に左から右。吹き出しの中だけ文書の向きに合わせる
+    host.dir = 'ltr';
+    tooltip.dir = document.documentElement.dir;
     tooltip.hidden = true;
     tooltip.setAttribute('role', 'status');
     const last = points.length - 1;

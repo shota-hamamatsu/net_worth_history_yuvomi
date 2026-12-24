@@ -26,7 +26,7 @@ let key = 0;
 async function adjust(ledger: Ledger, date: string, target: number, accountId = 1) {
     const request: Request = { accountId, date, target, today };
     const loader = createLoader(ledger.api, '1', null);
-    const plan = await preparePlan(ledger.api, loader, request, signal);
+    const plan = await preparePlan(ledger.api, loader, request, 'ja', signal);
     key += 1;
     await applyPlan(ledger.api, plan, request, `key-${key}`);
     return plan;
@@ -83,7 +83,7 @@ test('共有から個人別に変わった直後も、非公開の取引を含�
     ledger.add(today, 1, -700, { visibility: 'private' });
     const date = '2026-06-10';
     const request: Request = { accountId: 1, date, target: 0, today };
-    const plan = await preparePlan(ledger.api, loader, request, signal);
+    const plan = await preparePlan(ledger.api, loader, request, 'ja', signal);
     assert.equal(plan.ledger, balanceOn(ledger, 1, date));
 });
 
@@ -91,25 +91,25 @@ test('確認後に金額やカテゴリが変わったら気づく', async () =>
     const ledger = sampleLedger(today, 1);
     const request: Request = { accountId: 1, date: today, target: 1, today };
     const loader = createLoader(ledger.api, '1', null);
-    const plan = await preparePlan(ledger.api, loader, request, signal);
-    assert.ok(samePlan(plan, await preparePlan(ledger.api, loader, request, signal)));
+    const plan = await preparePlan(ledger.api, loader, request, 'ja', signal);
+    assert.ok(samePlan(plan, await preparePlan(ledger.api, loader, request, 'ja', signal)));
     assert.ok(!samePlan(plan, { ...plan, category: { key: 'other', name: '' } }));
     ledger.add(today, 1, 10);
-    assert.ok(!samePlan(plan, await preparePlan(ledger.api, loader, request, signal)));
+    assert.ok(!samePlan(plan, await preparePlan(ledger.api, loader, request, 'ja', signal)));
 });
 
 test('調整が重複しているときは中止する', async () => {
     const ledger = sampleLedger(today, 1);
     ledger.add('2026-06-01', 1, 1, { title: ADJUSTMENT_TITLE });
     ledger.add('2026-06-01', 1, 2, { title: ADJUSTMENT_TITLE });
-    await assert.rejects(adjust(ledger, '2026-06-01', 0), /二重計上/);
+    await assert.rejects(adjust(ledger, '2026-06-01', 0), /error\.duplicate/);
 });
 
 test('同じキーの再送で二重登録しない', async () => {
     const ledger = sampleLedger(today, 1);
     const request: Request = { accountId: 1, date: today, target: 1, today };
     const loader = createLoader(ledger.api, '1', null);
-    const plan = await preparePlan(ledger.api, loader, request, signal);
+    const plan = await preparePlan(ledger.api, loader, request, 'ja', signal);
     await applyPlan(ledger.api, plan, request, 'same');
     await applyPlan(ledger.api, plan, request, 'same');
     assert.equal(adjustments(ledger).length, 1);
@@ -119,7 +119,7 @@ test('日付の検査', () => {
     const at = (date: string) => validateRequest({ accountId: 1, date, target: 0, today });
     assert.equal(at(today), null);
     assert.equal(at('2016-07-01'), null);
-    assert.match(at('2016-06-30') ?? '', /10年/);
-    assert.match(at('2026-06-16') ?? '', /未来/);
-    assert.match(at('') ?? '', /入力/);
+    assert.equal(at('2016-06-30'), 'error.too_old');
+    assert.equal(at('2026-06-16'), 'error.future');
+    assert.equal(at(''), 'error.date');
 });

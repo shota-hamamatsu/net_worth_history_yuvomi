@@ -141,5 +141,20 @@ test('金額の入力', () => {
     assert.equal(parseYen('１２５００００円'), 1250000);
     assert.equal(parseYen('￥-5,000'), -5000);
     assert.equal(parseYen('0'), 0);
+    // 各言語の桁区切りと数字
+    for (const text of [
+        '1.250.000',
+        '1 250 000',
+        '1’250’000',
+        '12,50,000',
+        '١٬٢٥٠٬٠٠٠',
+        '۱۲۵۰۰۰۰',
+    ]) {
+        assert.equal(parseYen(text), 1250000, text);
+    }
+    // 小数かもしれないもの、区切りが混ざったものは読まない
+    for (const bad of ['1,5', '1.25', '1.250,00', '1,250.000', '1250,00']) {
+        assert.equal(parseYen(bad), null, bad);
+    }
     for (const bad of ['', '  ', 'abc', '1.5', '1-2', '--1']) assert.equal(parseYen(bad), null);
 });

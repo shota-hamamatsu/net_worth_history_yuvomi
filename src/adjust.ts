@@ -1,5 +1,6 @@
 // 「ある日の残高」を入力し、帳簿との差額を通常の取引として登録する処理。
 import type { Api } from '/api.js';
+import { type Key, ModuleError } from './keys.ts';
 import { type Loader, getWithRetry } from './loader.ts';
 import {
     type Account,
@@ -38,12 +39,12 @@ interface Category {
     name: string;
 }
 
-export function validateRequest(request: Request): string | null {
+export function validateRequest(request: Request): Key | null {
     const { date, today } = request;
-    if (!isValidDate(date)) return '日付を入力してください。';
-    if (date > today) return '未来の日付は指定できません。';
+    if (!isValidDate(date)) return 'error.date';
+    if (date > today) return 'error.future';
     if (monthOf(date) < shiftMonth(monthOf(today), 1 - MAX_MONTHS)) {
-        return '日付は過去10年以内で指定してください。';
+        return 'error.too_old';
     }
     return null;
 }
@@ -71,9 +72,7 @@ function planAdjustment(
             entry.transfer_entry_id === null,
     );
     if (existing.length > 1) {
-        throw new Error(
-            '同じ口座・日付の残高調整が複数あります。二重計上を防ぐため中止しました。家計簿で重複を確認してください。',
-        );
+        throw new ModuleError('error.duplicate');
     }
     const old = existing[0];
     const previousAmount = old?.amount ?? 0;
@@ -94,17 +93,24 @@ export function samePlan(a: Plan, b: Plan): boolean {
 }
 
 /** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
-async function defaultCategory(api: Api, amount: number, signal: AbortSignal): Promise<Category> {
+async function defaultCategory(
+    api: Api,
+    amount: number,
+    lang: string,
+    signal: AbortSignal,
+): Promise<Category> {
     const type = amount < 0 ? 'expense' : 'income';
-    const response = (await getWithRetry(api, '/budget/categories', signal)) as {
+    const response = (await getWithRetry(
+        api,
+        `/budget/categories?lang=${encodeURIComponent(lang)}`,
+        signal,
+    )) as {
         data?: Record<string, unknown>[];
     } | null;
     const [first] = (response?.data ?? [])
         .filter((item) => item['type'] === type && typeof item['key'] === 'string')
         .sort((a, b) => Number(a['sort_order']) - Number(b['sort_order']));
-    if (!first) {
-        throw new Error(`${type === 'income' ? '収入' : '支出'}カテゴリがありません。`);
-    }
+    if (!first) throw new ModuleError('error.category');
     const key = String(first['key']);
     return { key, name: String(first['label'] || first['name'] || key) };
 }
@@ -114,6 +120,7 @@ export async function preparePlan(
     api: Api,
     loader: Loader,
     request: Request,
+    lang: string,
     signal: AbortSignal,
 ): Promise<Plan> {
     const months = recentMonths(monthOf(request.today), MAX_MONTHS).filter(
@@ -121,13 +128,13 @@ export async function preparePlan(
     );
     const { accounts, entries } = await loader.fetchFresh(months, signal);
     const account = accounts.find((item) => item.id === request.accountId);
-    if (!account) throw new Error('選択した口座が見つかりません。');
+    if (!account) throw new ModuleError('error.account');
     const plan = planAdjustment(account, entries, request);
     // 符号が同じ更新なら、利用者が直したカテゴリを残す
     const needsCategory =
         plan.action === 'create' ||
         (plan.action === 'update' && plan.amount < 0 !== plan.previousAmount < 0);
-    const category = needsCategory ? await defaultCategory(api, plan.amount, signal) : null;
+    const category = needsCategory ? await defaultCategory(api, plan.amount, lang, signal) : null;
     return { ...plan, category };
 }
 

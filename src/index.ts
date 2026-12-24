@@ -1,7 +1,8 @@
 import { api } from '/api.js';
 import { type Series, drawChart } from './chart.ts';
 import { openAdjustDialog } from './dialog.ts';
-import { button, dateLabel, el, monthLabel, signedYen, trend, yen } from './dom.ts';
+import { button, el, trend } from './dom.ts';
+import { dateLabel, errorText, monthLabel, period, signedYen, tr, yen } from './i18n.ts';
 import { createLoader } from './loader.ts';
 import { type Snapshot, type View, buildView, valueOf } from './logic.ts';
 
@@ -10,15 +11,7 @@ interface Context {
     user?: { id?: number | string } | null;
 }
 
-const RANGES: readonly [months: number, label: string][] = [
-    [1, '今月'],
-    [6, '6か月'],
-    [12, '1年'],
-    [24, '2年'],
-    [36, '3年'],
-    [60, '5年'],
-    [120, '10年'],
-];
+const RANGES = [1, 6, 12, 24, 36, 60, 120]; // 月数。1は今月を日ごと
 const RANGE_KEY = 'yuvomi-net-worth-history.range.v1';
 const SERIES_KEY = 'yuvomi-net-worth-history.visible-series.v2'; // v1.0.17 の選択を引き継ぐ
 const COLORS = 7; // style.css の nwh-c-1〜7。8口座目以降は灰色
@@ -55,13 +48,25 @@ function readVisible(): Visible {
 
 function readRange(): number {
     const saved = Number(storage()?.getItem(RANGE_KEY));
-    return RANGES.some(([months]) => months === saved) ? saved : 12;
+    return RANGES.includes(saved) ? saved : 12;
 }
 
 const colorOf = (index: number): string => (index < COLORS ? `nwh-c-${index + 1}` : 'nwh-c-rest');
 
 export function render(container: HTMLElement, context: Context = {}): void {
     const signal = context.signal ?? new AbortController().signal;
+    let current = new AbortController();
+    const start = (): void => mount(container, context, AbortSignal.any([signal, current.signal]));
+    const restart = (): void => {
+        current.abort();
+        current = new AbortController();
+        start();
+    };
+    window.addEventListener('locale-changed', restart, { signal });
+    start();
+}
+
+function mount(container: HTMLElement, context: Context, signal: AbortSignal): void {
     const loader = createLoader(api, String(context.user?.id ?? ''), storage());
     const visible = readVisible();
     let range = readRange();
@@ -71,7 +76,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
 
     // --- 画面の骨組み ---
     const toolbar = el('div', 'page-toolbar');
-    toolbar.append(el('h1', 'page-toolbar__title', '資産推移'));
+    toolbar.append(el('h1', 'page-toolbar__title', tr('menu')));
     const body = el('div', 'app-page__body');
     const root = el('section', 'page-section nwh');
     body.append(root);
@@ -80,18 +85,19 @@ export function render(container: HTMLElement, context: Context = {}): void {
     const heroText = el('div');
     const total = el('p', 'nwh-hero__value', '—');
     const change = el('p', 'nwh-hero__change');
-    heroText.append(el('p', 'nwh-note', '世帯総資産（現在）'), total, change);
-    const record = button('残高を記録', 'nwh-button nwh-button--primary');
+    heroText.append(el('p', 'nwh-note', tr('now', { label: tr('total') })), total, change);
+    const record = button(tr('record'), 'nwh-button nwh-button--primary');
     record.disabled = true;
-    const reload = button('再読み込み', 'nwh-button');
+    const reload = button(tr('reload'), 'nwh-button');
     const actions = el('div', 'nwh-actions');
     actions.append(record, reload);
     hero.append(heroText, actions);
 
     const ranges = el('div', 'nwh-ranges');
     ranges.setAttribute('role', 'group');
-    ranges.setAttribute('aria-label', '表示期間');
-    const rangeButtons = RANGES.map(([months, label]) => {
+    ranges.setAttribute('aria-label', tr('range.label'));
+    const rangeButtons = RANGES.map((months) => {
+        const label = months === 1 ? tr('range.this_month') : period(months);
         const node = button(label, 'nwh-range');
         node.setAttribute('aria-pressed', String(months === range));
         node.addEventListener('click', () => {
@@ -116,11 +122,11 @@ export function render(container: HTMLElement, context: Context = {}): void {
     const chart = el('div', 'nwh-chart');
     const cards = el('div', 'nwh-cards');
     cards.setAttribute('role', 'group');
-    cards.setAttribute('aria-label', 'グラフに表示する項目');
+    cards.setAttribute('aria-label', tr('chart.items'));
     const warning = el('p', 'nwh-notice nwh-notice--warning');
     warning.hidden = true;
     const details = el('details', 'nwh-details');
-    const summary = el('summary');
+    const summary = el('summary', undefined, tr('table.show'));
     const tableHost = el('div', 'nwh-table-wrap');
     details.append(summary, tableHost);
     root.append(hero, notice, ranges, status, chart, cards, warning, details);
@@ -129,7 +135,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
     // --- 描画 ---
     /** 線とカードにする項目。先頭が世帯総資産。 */
     const allSeries = (): Series[] => [
-        { id: null, name: '世帯総資産', className: 'nwh-c-total' },
+        { id: null, name: tr('total'), className: 'nwh-c-total' },
         ...(view?.accounts ?? []).map(({ id, name }, i) => ({ id, name, className: colorOf(i) })),
     ];
     const isVisible = ({ id }: Series): boolean =>
@@ -139,7 +145,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
         if (!view) return;
         const series = allSeries().filter(isVisible);
         if (series.length) drawChart(chart, view, series);
-        else chart.replaceChildren(el('p', 'nwh-empty', '下の項目を押すとグラフに表示されます。'));
+        else chart.replaceChildren(el('p', 'nwh-empty', tr('chart.empty')));
     };
 
     const drawCards = (): void => {
@@ -170,7 +176,11 @@ export function render(container: HTMLElement, context: Context = {}): void {
         const { accounts, points, previous, daily } = view;
         const table = el('table', 'nwh-table');
         const head = table.createTHead().insertRow();
-        const titles = [daily ? '日付' : '月', '世帯総資産', daily ? '前日比' : '前月比'];
+        const titles = [
+            tr(daily ? 'date' : 'month'),
+            tr('total'),
+            tr(daily ? 'delta.daily' : 'delta.monthly'),
+        ];
         for (const text of [...titles, ...accounts.map((account) => account.name)]) {
             const cell = el('th', undefined, text);
             cell.scope = 'col';
@@ -186,7 +196,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
             const heading = el(
                 'th',
                 undefined,
-                i === points.length - 1 ? `${label}（現在）` : label,
+                i === points.length - 1 ? tr('now', { label }) : label,
             );
             heading.scope = 'row';
             row.append(
@@ -202,15 +212,14 @@ export function render(container: HTMLElement, context: Context = {}): void {
     const drawWarning = ({ accounts, firstEntryMonth, firstLinkedMonth }: View): void => {
         const messages: string[] = [];
         if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) {
-            const until = firstLinkedMonth ? `${monthLabel(firstLinkedMonth)}より前` : 'この期間';
             messages.push(
-                `${until}の取引には口座が設定されていないため、残高の増減に反映されていません。家計簿で取引の「口座」を設定すると反映されます。`,
+                firstLinkedMonth
+                    ? tr('warn.unlinked_before', { month: monthLabel(firstLinkedMonth) })
+                    : tr('warn.unlinked'),
             );
         }
         if (accounts.some(({ currency }) => (currency ?? 'JPY') !== 'JPY')) {
-            messages.push(
-                '円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。',
-            );
+            messages.push(tr('warn.currency'));
         }
         warning.textContent = messages.join('\n');
         warning.hidden = messages.length === 0;
@@ -224,9 +233,8 @@ export function render(container: HTMLElement, context: Context = {}): void {
         total.textContent = yen(now);
         change.replaceChildren(
             el('strong', trend(diff), signedYen(diff)),
-            `（${dateLabel(view.previous.date)}から）`,
+            ` ${tr('since', { date: dateLabel(view.previous.date) })}`,
         );
-        summary.textContent = view.daily ? '日ごとの金額を表で見る' : '月ごとの金額を表で見る';
         record.disabled = false;
         root.classList.add('nwh--ready');
         drawCards();
@@ -243,7 +251,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
         const active = AbortSignal.any([signal, controller.signal]);
         let frame = 0;
         status.classList.remove('nwh-error');
-        status.textContent = snapshot ? '最新の内容を確認しています…' : '読み込んでいます…';
+        status.textContent = tr(snapshot ? 'status.checking' : 'status.loading');
         try {
             const result = await loader.load({
                 range,
@@ -252,7 +260,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
                 onProgress(partial, done, count) {
                     if (active.aborted) return;
                     if (done < count)
-                        status.textContent = `読み込んでいます… ${done} / ${count} か月`;
+                        status.textContent = tr('status.progress', { done, total: count });
                     snapshot = partial;
                     // 1画面分の更新にまとめ、月が届くたびに描き直さない
                     frame ||= requestAnimationFrame(() => {
@@ -274,13 +282,13 @@ export function render(container: HTMLElement, context: Context = {}): void {
                 record.disabled = true;
                 warning.hidden = true;
                 root.classList.remove('nwh--ready');
-                status.textContent = '口座がありません。家計簿の「口座」で登録してください。';
+                status.textContent = tr('status.no_accounts');
             }
         } catch (error) {
             if (active.aborted) return;
-            const reason = error instanceof Error ? error.message : '不明なエラー';
+            const failed = tr('status.failed', { reason: errorText(error) });
             status.classList.add('nwh-error');
-            status.textContent = `読み込めませんでした: ${reason}${snapshot ? '（前回までの内容を表示しています）' : ''}`;
+            status.textContent = snapshot ? `${failed} ${tr('status.cached')}` : failed;
         }
     };
 

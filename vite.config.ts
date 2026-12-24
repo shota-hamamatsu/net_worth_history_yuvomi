@@ -16,7 +16,7 @@ export default defineConfig({
         },
         rollupOptions: {
             // yuvomi本体が提供するので同梱しない
-            external: ['/api.js'],
+            external: ['/api.js', '/i18n.js'],
         },
     },
 });

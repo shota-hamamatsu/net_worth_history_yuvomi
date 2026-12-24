@@ -198,12 +198,19 @@ export function niceTicks(values: number[], intervals: number): number[] {
     return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step);
 }
 
-/** 「1,250,000」「１２５００００円」「-5000」を整数にする。読めなければ null。 */
+/**
+ * 「1,250,000」「1.250.000」「１２５００００円」「-5000」などを整数にする。読めなければ null。
+ * 円に小数は無いので、最後の区切りの後ろが3桁のときだけ桁区切りとみなす（「1,5」は読まない）。
+ */
 export function parseYen(text: string): number | null {
     const normalized = text
         .normalize('NFKC')
+        .replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15))
         .replace(/[−‐ー]/g, '-')
-        .replace(/[,\s円¥\\]/g, '');
-    if (!/^[+-]?\d{1,13}$/.test(normalized)) return null;
-    return Number(normalized) || 0;
+        .replace(/[\s円¥\\\u200e\u200f\u061c]/g, '');
+    const match = /^([+-]?)(\d{1,13}|\d{1,3}([.,'’٬])(?:\d{2,3}\3)*\d{3})$/.exec(normalized);
+    if (!match) return null;
+    const value = Number(match[2]?.replace(/\D/g, ''));
+    if (value >= 1e13) return null;
+    return match[1] === '-' && value ? -value : value;
 }

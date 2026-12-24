@@ -9,7 +9,9 @@ import {
     samePlan,
     validateRequest,
 } from './adjust.ts';
-import { button, dateLabel, el, signedYen, yen } from './dom.ts';
+import { button, el } from './dom.ts';
+import { dateLabel, errorText, language, plainNumber, signedYen, tr, yen } from './i18n.ts';
+import type { Key } from './keys.ts';
 import type { Loader } from './loader.ts';
 import { type Account, monthOf, parseYen, shiftMonth, todayKey } from './logic.ts';
 
@@ -35,18 +37,25 @@ function field(text: string, control: HTMLElement): HTMLLabelElement {
 }
 
 function describe(plan: Plan, request: Request): string {
-    const type = plan.amount < 0 ? '支出' : '収入';
-    const into = plan.category ? `（カテゴリ: ${plan.category.name}）` : '';
-    switch (plan.action) {
-        case 'none':
-            return '帳簿の残高と一致しています。登録するものはありません。';
-        case 'create':
-            return `${dateLabel(request.date)}の${type}${into}として${yen(Math.abs(plan.amount))}を登録します。収入・支出の統計にも含まれます。`;
-        case 'update':
-            return `この日の登録済みの調整を ${signedYen(plan.previousAmount)} から ${signedYen(plan.amount)} に変更します${into}。`;
-        case 'delete':
-            return `この日の登録済みの調整（${signedYen(plan.previousAmount)}）が不要になるため、削除します。`;
+    const sentences: string[] = [];
+    if (plan.action === 'none') return tr('plan.none');
+    if (plan.action === 'delete') {
+        return tr('plan.delete', { amount: signedYen(plan.previousAmount) });
     }
+    if (plan.action === 'create') {
+        sentences.push(
+            tr(plan.amount < 0 ? 'plan.expense' : 'plan.income', {
+                date: dateLabel(request.date),
+                amount: yen(Math.abs(plan.amount)),
+            }),
+            tr('plan.stats'),
+        );
+    } else {
+        const from = signedYen(plan.previousAmount);
+        sentences.push(tr('plan.update', { from, to: signedYen(plan.amount) }));
+    }
+    if (plan.category) sentences.push(tr('plan.category', { category: plan.category.name }));
+    return sentences.join('\n');
 }
 
 export function openAdjustDialog(options: Options): void {
@@ -58,7 +67,7 @@ export function openAdjustDialog(options: Options): void {
     const dialog = el('dialog', 'nwh-dialog');
     const form = el('form');
     form.noValidate = true;
-    const title = el('h2', undefined, '残高を記録');
+    const title = el('h2', undefined, tr('record'));
     title.id = 'nwh-dialog-title';
     dialog.setAttribute('aria-labelledby', title.id);
 
@@ -77,27 +86,25 @@ export function openAdjustDialog(options: Options): void {
     amount.type = 'text';
     amount.inputMode = 'numeric';
     amount.autocomplete = 'off';
-    amount.placeholder = '例: 1,250,000';
+    amount.dir = 'ltr';
+    amount.placeholder = plainNumber(1_250_000);
     const fields = el('fieldset', 'nwh-fields');
-    fields.append(field('口座', account), field('日付', date), field('その日の残高（円）', amount));
+    fields.append(
+        field(tr('dialog.account'), account),
+        field(tr('date'), date),
+        field(tr('dialog.balance'), amount),
+    );
 
     const review = el('div', 'nwh-review');
     review.hidden = true;
     const message = el('p', 'nwh-dialog__message');
     message.setAttribute('role', 'status');
-    const cancel = button('キャンセル', 'nwh-button');
-    const submit = button('差額を確認', 'nwh-button nwh-button--primary');
+    const cancel = button(tr('dialog.cancel'), 'nwh-button');
+    const submit = button(tr('dialog.review'), 'nwh-button nwh-button--primary');
     submit.type = 'submit';
     const actions = el('div', 'nwh-dialog__actions');
     actions.append(cancel, submit);
-    form.append(
-        title,
-        el('p', 'nwh-note', '通帳などの残高を入れると、帳簿との差額を取引として登録します。'),
-        fields,
-        review,
-        message,
-        actions,
-    );
+    form.append(title, el('p', 'nwh-note', tr('dialog.note')), fields, review, message, actions);
     dialog.append(form);
 
     let pending: { request: Request; plan: Plan; key: string } | null = null;
@@ -114,8 +121,8 @@ export function openAdjustDialog(options: Options): void {
     const showInput = (): void => {
         pending = null;
         review.hidden = true;
-        cancel.textContent = 'キャンセル';
-        submit.textContent = '差額を確認';
+        cancel.textContent = tr('dialog.cancel');
+        submit.textContent = tr('dialog.review');
         submit.hidden = false;
         setBusy(false);
     };
@@ -123,23 +130,23 @@ export function openAdjustDialog(options: Options): void {
         pending = { request, plan, key: newKey() };
         const list = el('dl');
         for (const [name, value] of [
-            ['帳簿の残高', yen(plan.ledger)],
-            ['入力した残高', yen(request.target)],
-            ['差額', signedYen(plan.correction)],
+            [tr('dialog.ledger'), yen(plan.ledger)],
+            [tr('dialog.entered'), yen(request.target)],
+            [tr('dialog.difference'), signedYen(plan.correction)],
         ] as const) {
             list.append(el('dt', undefined, name), el('dd', 'nwh-num', value));
         }
         review.replaceChildren(list, el('p', undefined, describe(plan, request)));
         review.hidden = false;
-        cancel.textContent = '戻る';
-        submit.textContent = '登録する';
+        cancel.textContent = tr('dialog.back');
+        submit.textContent = tr('dialog.save');
         submit.hidden = plan.action === 'none';
         setBusy(false);
     };
 
-    const readRequest = (): Request | string => {
+    const readRequest = (): Request | Key => {
         const target = parseYen(amount.value);
-        if (target === null) return '残高を整数で入力してください。';
+        if (target === null) return 'error.balance';
         const request = {
             accountId: Number(account.value),
             date: date.value,
@@ -153,13 +160,13 @@ export function openAdjustDialog(options: Options): void {
         const current = pending;
         const request = current ? { ...current.request, today: todayKey() } : readRequest();
         if (typeof request === 'string') {
-            setMessage(request, true);
+            setMessage(tr(request), true);
             return;
         }
         setBusy(true);
-        setMessage('最新の取引を確認しています…');
+        setMessage(tr('status.checking'));
         try {
-            const plan = await preparePlan(api, loader, request, active);
+            const plan = await preparePlan(api, loader, request, language(), active);
             active.throwIfAborted();
             if (pending !== current) return; // 確認中に「戻る」が押された
             if (!current) {
@@ -170,23 +177,27 @@ export function openAdjustDialog(options: Options): void {
             // 確認中に家族が取引を追加していたら、古い差額のまま登録しない
             if (!samePlan(plan, current.plan)) {
                 showReview(request, plan);
-                setMessage('確認中に取引が変わったため、差額を計算し直しました。', true);
+                setMessage(tr('dialog.changed'), true);
                 return;
             }
-            setMessage('登録しています…');
+            setMessage(tr('dialog.saving'));
             writing = true;
             await applyPlan(api, plan, request, current.key);
             writing = false;
             const name = accounts.find((item) => item.id === request.accountId)?.name ?? '';
             onSaved(
-                `${dateLabel(request.date)}の「${name}」を${yen(request.target)}に合わせました。`,
+                tr('dialog.saved', {
+                    account: name,
+                    date: dateLabel(request.date),
+                    amount: yen(request.target),
+                }),
             );
             dialog.close();
         } catch (error) {
             if (active.aborted || pending !== current) return;
             writing = false;
             setBusy(false);
-            setMessage(error instanceof Error ? error.message : '不明なエラーです。', true);
+            setMessage(errorText(error), true);
         }
     };
 

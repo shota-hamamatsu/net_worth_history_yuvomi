@@ -2,6 +2,7 @@ import { render } from '../src/index.ts';
 import { todayKey } from '../src/logic.ts';
 import { Ledger, sampleLedger } from './ledger.ts';
 import { useLedger } from './mock-api.ts';
+import { LOCALES, setLocale } from './mock-i18n.ts';
 
 const SCENARIOS: Record<string, (today: string) => Ledger> = {
     標準: (today) => sampleLedger(today, 4),
@@ -48,7 +49,7 @@ scenario.setAttribute('aria-label', 'シナリオ');
 for (const name of Object.keys(SCENARIOS)) scenario.add(new Option(name));
 scenario.value = params.get('scenario') ?? '標準';
 scenario.addEventListener('change', () => {
-    history.replaceState(null, '', `?scenario=${encodeURIComponent(scenario.value)}`);
+    saveParams();
     show(scenario.value);
 });
 const theme = document.createElement('button');
@@ -57,5 +58,18 @@ theme.addEventListener('click', () => {
     const root = document.documentElement;
     root.dataset['theme'] = root.dataset['theme'] === 'dark' ? 'light' : 'dark';
 });
-bar.append(scenario, theme);
+const lang = document.createElement('select');
+lang.setAttribute('aria-label', 'Language');
+for (const code of LOCALES) lang.add(new Option(code));
+lang.value = LOCALES.find((code) => code === params.get('lang')) ?? 'ja';
+lang.addEventListener('change', () => {
+    saveParams();
+    setLocale(lang.value);
+});
+function saveParams(): void {
+    const next = new URLSearchParams({ scenario: scenario.value, lang: lang.value });
+    history.replaceState(null, '', `?${next}`);
+}
+setLocale(lang.value);
+bar.append(scenario, theme, lang);
 show(scenario.value);

@@ -10,9 +10,11 @@
         "allowImportingTsExtensions": true,
         "noEmit": true,
         "skipLibCheck": true,
+        "resolveJsonModule": true,
         "types": ["node"],
         "paths": {
-            "/api.js": ["./src/types/api.d.ts"]
+            "/api.js": ["./src/types/api.d.ts"],
+            "/i18n.js": ["./src/types/i18n.d.ts"]
         }
     },
     "include": ["src", "dev", "vite.config.ts", "vite.dev.config.ts", "vite.pages.config.ts"]

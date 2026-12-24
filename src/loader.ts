@@ -1,5 +1,6 @@
 // yuvomi の家計簿APIからの読み込みと、ブラウザ内キャッシュ。
 import type { Api } from '/api.js';
+import { ModuleError } from './keys.ts';
 import {
     type Account,
     type Entry,
@@ -55,22 +56,22 @@ function dataOf(response: unknown): unknown {
 export function parseAccounts(response: unknown): Account[] {
     const data = dataOf(response);
     const list = isObject(data) ? data['accounts'] : undefined;
-    if (!Array.isArray(list)) throw new Error('口座情報を読み取れませんでした。');
+    if (!Array.isArray(list)) throw new ModuleError('error.response');
     return list.filter(isObject).flatMap((item) => {
         if (flag(item['archived'])) return [];
         const id = Number(item['id']);
         const balance = Number(item['current_balance']);
         if (!Number.isFinite(id) || !Number.isFinite(balance)) {
-            throw new Error('口座の現在残高を読み取れませんでした。');
+            throw new ModuleError('error.response');
         }
         const currency = typeof item['currency'] === 'string' ? item['currency'] : null;
-        return [{ id, name: String(item['name'] || `口座 ${id}`), balance, currency }];
+        return [{ id, name: String(item['name'] || `#${id}`), balance, currency }];
     });
 }
 
 export function parseEntries(response: unknown): Entry[] {
     const list = dataOf(response);
-    if (!Array.isArray(list)) throw new Error('取引を読み取れませんでした。');
+    if (!Array.isArray(list)) throw new ModuleError('error.response');
     return list.filter(isObject).flatMap((item) => {
         const amount = Number(item['amount']);
         const date = item['date'];

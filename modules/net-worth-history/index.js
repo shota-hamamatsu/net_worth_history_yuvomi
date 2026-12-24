@@ -1,4 +1,5 @@
 import { api } from "/api.js";
+import * as i18n from "/i18n.js";
 // src/dom.ts
 function el(tag, className, text) {
 	const node = document.createElement(tag);
@@ -17,34 +18,96 @@ function button(text, className) {
 	node.type = "button";
 	return node;
 }
-var YEN = new Intl.NumberFormat("ja-JP", {
-	style: "currency",
-	currency: "JPY",
-	maximumFractionDigits: 0
-});
-var MAN = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 1 });
-function yen(value) {
-	return YEN.format(Math.round(value) || 0);
-}
-function signedYen(value) {
-	const rounded = Math.round(value);
-	return rounded > 0 ? `+${YEN.format(rounded)}` : yen(rounded);
-}
-function axisLabel(value) {
-	if (Math.abs(value) < 1e4) return `${MAN.format(value)}円`;
-	if (Math.abs(value) >= 1e8) return `${MAN.format(value / 1e8)}億円`;
-	return `${MAN.format(value / 1e4)}万円`;
-}
 function trend(value) {
 	const rounded = Math.round(value);
 	return rounded > 0 ? "nwh-up" : rounded < 0 ? "nwh-down" : "";
 }
-function monthLabel(date) {
-	return `${Number(date.slice(0, 4))}年${Number(date.slice(5, 7))}月`;
+// src/keys.ts
+/** 画面で翻訳して表示するエラー。 */
+var ModuleError = class extends Error {
+	key;
+	constructor(key) {
+		super(key);
+		this.key = key;
+	}
+};
+// src/i18n.ts
+function tr(key, params) {
+	return i18n.t(`extensions.net-worth-history.${key}`, params);
 }
-function dateLabel(date) {
-	return `${monthLabel(date)}${Number(date.slice(8, 10))}日`;
+function errorText(error) {
+	if (error instanceof ModuleError) return tr(error.key);
+	return error instanceof Error && error.message ? error.message : tr("error.unknown");
 }
+function valid(tag) {
+	try {
+		return Intl.getCanonicalLocales(tag || "en")[0] ?? "en";
+	} catch {
+		return "en";
+	}
+}
+var language = () => valid(i18n.getLocale?.() || document.documentElement.lang);
+var region = () => valid(i18n.getFormatLocale?.() || language());
+var formats = /* @__PURE__ */ new Map();
+function cached(locale, options, create) {
+	const key = locale + JSON.stringify(options);
+	const found = formats.get(key) ?? create();
+	formats.set(key, found);
+	return found;
+}
+function number(value, options, locale = region()) {
+	return cached(locale, options, () => new Intl.NumberFormat(locale, options)).format(value).replace("JP¥", "¥");
+}
+function day(date, options) {
+	const locale = language();
+	const all = {
+		...options,
+		calendar: "gregory",
+		timeZone: "UTC"
+	};
+	return cached(locale, all, () => new Intl.DateTimeFormat(locale, all)).format(/* @__PURE__ */ new Date(`${date}T00:00:00Z`));
+}
+var YEN = {
+	style: "currency",
+	currency: "JPY",
+	currencyDisplay: "narrowSymbol",
+	maximumFractionDigits: 0
+};
+var yen = (value) => number(Math.round(value) || 0, YEN);
+var signedYen = (value) => number(Math.round(value) || 0, {
+	...YEN,
+	signDisplay: "exceptZero"
+});
+var plainNumber = (value) => number(value, {});
+var axisLabel = (value) => number(value, {
+	...YEN,
+	notation: "compact",
+	maximumFractionDigits: 1
+});
+/** 「6か月」「1年」など。 */
+function period(months) {
+	const [value, unit] = months < 12 ? [months, "month"] : [months / 12, "year"];
+	return number(value, {
+		style: "unit",
+		unit,
+		unitDisplay: "short"
+	}, language());
+}
+var monthLabel = (date) => day(date, {
+	year: "numeric",
+	month: "long"
+});
+var dateLabel = (date) => day(date, { dateStyle: "long" });
+/** グラフは常に左から右なので、アラビア語の日付に入る向きの制御文字を外す。 */
+var plain = (text) => text.replace(/[\u200e\u200f\u061c]/g, "");
+var shortMonth = (date) => plain(day(date, {
+	year: "2-digit",
+	month: "numeric"
+}));
+var shortDay = (date) => plain(day(date, {
+	month: "numeric",
+	day: "numeric"
+}));
 // src/logic.ts
 var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var pad = (value) => String(value).padStart(2, "0");
@@ -194,18 +257,31 @@ function niceTicks(values, intervals) {
 	const last = Math.max(Math.ceil(max / step), first + 1);
 	return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step);
 }
-/** 「1,250,000」「１２５００００円」「-5000」を整数にする。読めなければ null。 */
+/**
+* 「1,250,000」「1.250.000」「１２５００００円」「-5000」などを整数にする。読めなければ null。
+* 円に小数は無いので、最後の区切りの後ろが3桁のときだけ桁区切りとみなす（「1,5」は読まない）。
+*/
 function parseYen(text) {
-	const normalized = text.normalize("NFKC").replace(/[−‐ー]/g, "-").replace(/[,\s円¥\\]/g, "");
-	if (!/^[+-]?\d{1,13}$/.test(normalized)) return null;
-	return Number(normalized) || 0;
+	const normalized = text.normalize("NFKC").replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)).replace(/[−‐ー]/g, "-").replace(/[\s円¥\\\u200e\u200f\u061c]/g, "");
+	const match = /^([+-]?)(\d{1,13}|\d{1,3}([.,'’٬])(?:\d{2,3}\3)*\d{3})$/.exec(normalized);
+	if (!match) return null;
+	const value = Number(match[2]?.replace(/\D/g, ""));
+	if (value >= 0x9184e72a000) return null;
+	return match[1] === "-" && value ? -value : value;
 }
 // src/chart.ts
 var LINE_HEIGHT = 240;
 var BAR_HEIGHT = 110;
 var TOP = 12;
 var HEIGHT = 428;
-var MIN_LABEL_WIDTH = 46;
+var LABEL_GAP = 14;
+var canvas = document.createElement("canvas").getContext("2d");
+/** 軸の文字（12px）の幅。言語によって大きく違うため実際に測る。 */
+function textWidth(text) {
+	if (!canvas) return text.length * 9;
+	canvas.font = `12px ${getComputedStyle(document.body).fontFamily}`;
+	return canvas.measureText(text).width;
+}
 /**
 * 目盛りと、縦軸の下端。わずかなマイナス（カード払いなど）のために目盛り1つ分の余白を
 * 空けないよう、下端は目盛りではなく実際の最小値に合わせる。
@@ -226,7 +302,7 @@ function drawChart(host, view, series) {
 	const [lineTicks, lineMin] = axis(values, 5);
 	const [barTicks, barMin] = axis(deltas, 3);
 	const labels = [...lineTicks, ...barTicks].map(axisLabel);
-	const left = Math.max(...labels.map((label) => label.length)) * 8 + 14;
+	const left = Math.max(...labels.map(textWidth)) + 18;
 	const band = (width - left - 12) / points.length;
 	const x = (i) => left + band * (i + .5);
 	const scale = (ticks, min, top, height) => {
@@ -242,7 +318,7 @@ function drawChart(host, view, series) {
 		viewBox: `0 0 ${width} ${HEIGHT}`,
 		role: "img",
 		tabindex: 0,
-		"aria-label": `資産推移と${daily ? "前日比" : "前月比"}のグラフ。左右の矢印キーで各時点の値を表示します。`
+		"aria-label": tr("chart.aria")
 	});
 	const grid = (ticks, y) => {
 		for (const tick of ticks) chart.append(svg("line", {
@@ -264,17 +340,18 @@ function drawChart(host, view, series) {
 		class: "nwh-axis nwh-axis--title",
 		x: left,
 		y: 278
-	}, `世帯総資産の${daily ? "前日比" : "前月比"}`));
-	const every = Math.max(1, Math.ceil(MIN_LABEL_WIDTH / band));
+	}, `${tr("total")} – ${tr(daily ? "delta.daily" : "delta.monthly")}`));
+	const dayText = daily ? shortDay : shortMonth;
+	const labelWidth = Math.max(...points.map(({ date }) => textWidth(dayText(date))));
+	const every = Math.max(1, Math.ceil((labelWidth + LABEL_GAP) / band));
 	points.forEach(({ date }, i) => {
 		if ((points.length - 1 - i) % every !== 0) return;
-		const text = daily ? `${Number(date.slice(5, 7))}/${Number(date.slice(8))}` : `${date.slice(2, 4)}/${Number(date.slice(5, 7))}`;
 		chart.append(svg("text", {
 			class: "nwh-axis",
 			x: x(i),
 			y: 422,
 			"text-anchor": "middle"
-		}, text));
+		}, dayText(date)));
 	});
 	const barWidth = Math.min(24, Math.max(1, band - 2));
 	deltas.forEach((delta, i) => {
@@ -311,6 +388,8 @@ function drawChart(host, view, series) {
 		return dot;
 	});
 	const tooltip = el("div", "nwh-tooltip");
+	host.dir = "ltr";
+	tooltip.dir = document.documentElement.dir;
 	tooltip.hidden = true;
 	tooltip.setAttribute("role", "status");
 	const last = points.length - 1;
@@ -400,16 +479,16 @@ function dataOf(response) {
 function parseAccounts(response) {
 	const data = dataOf(response);
 	const list = isObject(data) ? data["accounts"] : void 0;
-	if (!Array.isArray(list)) throw new Error("口座情報を読み取れませんでした。");
+	if (!Array.isArray(list)) throw new ModuleError("error.response");
 	return list.filter(isObject).flatMap((item) => {
 		if (flag(item["archived"])) return [];
 		const id = Number(item["id"]);
 		const balance = Number(item["current_balance"]);
-		if (!Number.isFinite(id) || !Number.isFinite(balance)) throw new Error("口座の現在残高を読み取れませんでした。");
+		if (!Number.isFinite(id) || !Number.isFinite(balance)) throw new ModuleError("error.response");
 		const currency = typeof item["currency"] === "string" ? item["currency"] : null;
 		return [{
 			id,
-			name: String(item["name"] || `口座 ${id}`),
+			name: String(item["name"] || `#${id}`),
 			balance,
 			currency
 		}];
@@ -417,7 +496,7 @@ function parseAccounts(response) {
 }
 function parseEntries(response) {
 	const list = dataOf(response);
-	if (!Array.isArray(list)) throw new Error("取引を読み取れませんでした。");
+	if (!Array.isArray(list)) throw new ModuleError("error.response");
 	return list.filter(isObject).flatMap((item) => {
 		const amount = Number(item["amount"]);
 		const date = item["date"];
@@ -607,9 +686,9 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 var ADJUSTMENT_TITLE = "資産推移モジュールによる残高調整";
 function validateRequest(request) {
 	const { date, today } = request;
-	if (!isValidDate(date)) return "日付を入力してください。";
-	if (date > today) return "未来の日付は指定できません。";
-	if (monthOf(date) < shiftMonth(monthOf(today), -119)) return "日付は過去10年以内で指定してください。";
+	if (!isValidDate(date)) return "error.date";
+	if (date > today) return "error.future";
+	if (monthOf(date) < shiftMonth(monthOf(today), -119)) return "error.too_old";
 	return null;
 }
 /** entries には request.date の月から今月までの全取引が必要。 */
@@ -620,7 +699,7 @@ function planAdjustment(account, entries, request) {
 	const ledger = cents(account.balance - later);
 	const correction = Math.round(target - ledger);
 	const existing = own.filter((entry) => entry.date === date && entry.title === "資産推移モジュールによる残高調整" && !entry.is_recurring && entry.recurrence_parent_id === null && entry.transfer_entry_id === null);
-	if (existing.length > 1) throw new Error("同じ口座・日付の残高調整が複数あります。二重計上を防ぐため中止しました。家計簿で重複を確認してください。");
+	if (existing.length > 1) throw new ModuleError("error.duplicate");
 	const old = existing[0];
 	const previousAmount = old?.amount ?? 0;
 	const amount = cents(previousAmount + correction);
@@ -648,10 +727,10 @@ function samePlan(a, b) {
 	return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount && a.category?.key === b.category?.key;
 }
 /** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
-async function defaultCategory(api, amount, signal) {
+async function defaultCategory(api, amount, lang, signal) {
 	const type = amount < 0 ? "expense" : "income";
-	const [first] = ((await getWithRetry(api, "/budget/categories", signal))?.data ?? []).filter((item) => item["type"] === type && typeof item["key"] === "string").sort((a, b) => Number(a["sort_order"]) - Number(b["sort_order"]));
-	if (!first) throw new Error(`${type === "income" ? "収入" : "支出"}カテゴリがありません。`);
+	const [first] = ((await getWithRetry(api, `/budget/categories?lang=${encodeURIComponent(lang)}`, signal))?.data ?? []).filter((item) => item["type"] === type && typeof item["key"] === "string").sort((a, b) => Number(a["sort_order"]) - Number(b["sort_order"]));
+	if (!first) throw new ModuleError("error.category");
 	const key = String(first["key"]);
 	return {
 		key,
@@ -659,13 +738,13 @@ async function defaultCategory(api, amount, signal) {
 	};
 }
 /** 最新の取引から登録内容を決める。書き込みはしない。 */
-async function preparePlan(api, loader, request, signal) {
+async function preparePlan(api, loader, request, lang, signal) {
 	const months = recentMonths(monthOf(request.today), 120).filter((month) => month >= monthOf(request.date));
 	const { accounts, entries } = await loader.fetchFresh(months, signal);
 	const account = accounts.find((item) => item.id === request.accountId);
-	if (!account) throw new Error("選択した口座が見つかりません。");
+	if (!account) throw new ModuleError("error.account");
 	const plan = planAdjustment(account, entries, request);
-	const category = plan.action === "create" || plan.action === "update" && plan.amount < 0 !== plan.previousAmount < 0 ? await defaultCategory(api, plan.amount, signal) : null;
+	const category = plan.action === "create" || plan.action === "update" && plan.amount < 0 !== plan.previousAmount < 0 ? await defaultCategory(api, plan.amount, lang, signal) : null;
 	return {
 		...plan,
 		category
@@ -703,14 +782,22 @@ function field(text, control) {
 	return label;
 }
 function describe(plan, request) {
-	const type = plan.amount < 0 ? "支出" : "収入";
-	const into = plan.category ? `（カテゴリ: ${plan.category.name}）` : "";
-	switch (plan.action) {
-		case "none": return "帳簿の残高と一致しています。登録するものはありません。";
-		case "create": return `${dateLabel(request.date)}の${type}${into}として${yen(Math.abs(plan.amount))}を登録します。収入・支出の統計にも含まれます。`;
-		case "update": return `この日の登録済みの調整を ${signedYen(plan.previousAmount)} から ${signedYen(plan.amount)} に変更します${into}。`;
-		case "delete": return `この日の登録済みの調整（${signedYen(plan.previousAmount)}）が不要になるため、削除します。`;
+	const sentences = [];
+	if (plan.action === "none") return tr("plan.none");
+	if (plan.action === "delete") return tr("plan.delete", { amount: signedYen(plan.previousAmount) });
+	if (plan.action === "create") sentences.push(tr(plan.amount < 0 ? "plan.expense" : "plan.income", {
+		date: dateLabel(request.date),
+		amount: yen(Math.abs(plan.amount))
+	}), tr("plan.stats"));
+	else {
+		const from = signedYen(plan.previousAmount);
+		sentences.push(tr("plan.update", {
+			from,
+			to: signedYen(plan.amount)
+		}));
 	}
+	if (plan.category) sentences.push(tr("plan.category", { category: plan.category.name }));
+	return sentences.join("\n");
 }
 function openAdjustDialog(options) {
 	const { api, loader, accounts, host, signal, onSaved } = options;
@@ -720,7 +807,7 @@ function openAdjustDialog(options) {
 	const dialog = el("dialog", "nwh-dialog");
 	const form = el("form");
 	form.noValidate = true;
-	const title = el("h2", void 0, "残高を記録");
+	const title = el("h2", void 0, tr("record"));
 	title.id = "nwh-dialog-title";
 	dialog.setAttribute("aria-labelledby", title.id);
 	const account = el("select");
@@ -738,19 +825,20 @@ function openAdjustDialog(options) {
 	amount.type = "text";
 	amount.inputMode = "numeric";
 	amount.autocomplete = "off";
-	amount.placeholder = "例: 1,250,000";
+	amount.dir = "ltr";
+	amount.placeholder = plainNumber(125e4);
 	const fields = el("fieldset", "nwh-fields");
-	fields.append(field("口座", account), field("日付", date), field("その日の残高（円）", amount));
+	fields.append(field(tr("dialog.account"), account), field(tr("date"), date), field(tr("dialog.balance"), amount));
 	const review = el("div", "nwh-review");
 	review.hidden = true;
 	const message = el("p", "nwh-dialog__message");
 	message.setAttribute("role", "status");
-	const cancel = button("キャンセル", "nwh-button");
-	const submit = button("差額を確認", "nwh-button nwh-button--primary");
+	const cancel = button(tr("dialog.cancel"), "nwh-button");
+	const submit = button(tr("dialog.review"), "nwh-button nwh-button--primary");
 	submit.type = "submit";
 	const actions = el("div", "nwh-dialog__actions");
 	actions.append(cancel, submit);
-	form.append(title, el("p", "nwh-note", "通帳などの残高を入れると、帳簿との差額を取引として登録します。"), fields, review, message, actions);
+	form.append(title, el("p", "nwh-note", tr("dialog.note")), fields, review, message, actions);
 	dialog.append(form);
 	let pending = null;
 	let writing = false;
@@ -765,8 +853,8 @@ function openAdjustDialog(options) {
 	const showInput = () => {
 		pending = null;
 		review.hidden = true;
-		cancel.textContent = "キャンセル";
-		submit.textContent = "差額を確認";
+		cancel.textContent = tr("dialog.cancel");
+		submit.textContent = tr("dialog.review");
 		submit.hidden = false;
 		setBusy(false);
 	};
@@ -778,20 +866,20 @@ function openAdjustDialog(options) {
 		};
 		const list = el("dl");
 		for (const [name, value] of [
-			["帳簿の残高", yen(plan.ledger)],
-			["入力した残高", yen(request.target)],
-			["差額", signedYen(plan.correction)]
+			[tr("dialog.ledger"), yen(plan.ledger)],
+			[tr("dialog.entered"), yen(request.target)],
+			[tr("dialog.difference"), signedYen(plan.correction)]
 		]) list.append(el("dt", void 0, name), el("dd", "nwh-num", value));
 		review.replaceChildren(list, el("p", void 0, describe(plan, request)));
 		review.hidden = false;
-		cancel.textContent = "戻る";
-		submit.textContent = "登録する";
+		cancel.textContent = tr("dialog.back");
+		submit.textContent = tr("dialog.save");
 		submit.hidden = plan.action === "none";
 		setBusy(false);
 	};
 	const readRequest = () => {
 		const target = parseYen(amount.value);
-		if (target === null) return "残高を整数で入力してください。";
+		if (target === null) return "error.balance";
 		const request = {
 			accountId: Number(account.value),
 			date: date.value,
@@ -807,13 +895,13 @@ function openAdjustDialog(options) {
 			today: todayKey()
 		} : readRequest();
 		if (typeof request === "string") {
-			setMessage(request, true);
+			setMessage(tr(request), true);
 			return;
 		}
 		setBusy(true);
-		setMessage("最新の取引を確認しています…");
+		setMessage(tr("status.checking"));
 		try {
-			const plan = await preparePlan(api, loader, request, active);
+			const plan = await preparePlan(api, loader, request, language(), active);
 			active.throwIfAborted();
 			if (pending !== current) return;
 			if (!current) {
@@ -823,21 +911,25 @@ function openAdjustDialog(options) {
 			}
 			if (!samePlan(plan, current.plan)) {
 				showReview(request, plan);
-				setMessage("確認中に取引が変わったため、差額を計算し直しました。", true);
+				setMessage(tr("dialog.changed"), true);
 				return;
 			}
-			setMessage("登録しています…");
+			setMessage(tr("dialog.saving"));
 			writing = true;
 			await applyPlan(api, plan, request, current.key);
 			writing = false;
 			const name = accounts.find((item) => item.id === request.accountId)?.name ?? "";
-			onSaved(`${dateLabel(request.date)}の「${name}」を${yen(request.target)}に合わせました。`);
+			onSaved(tr("dialog.saved", {
+				account: name,
+				date: dateLabel(request.date),
+				amount: yen(request.target)
+			}));
 			dialog.close();
 		} catch (error) {
 			if (active.aborted || pending !== current) return;
 			writing = false;
 			setBusy(false);
-			setMessage(error instanceof Error ? error.message : "不明なエラーです。", true);
+			setMessage(errorText(error), true);
 		}
 	};
 	form.addEventListener("submit", (event) => {
@@ -864,13 +956,13 @@ function openAdjustDialog(options) {
 }
 // src/index.ts
 var RANGES = [
-	[1, "今月"],
-	[6, "6か月"],
-	[12, "1年"],
-	[24, "2年"],
-	[36, "3年"],
-	[60, "5年"],
-	[120, "10年"]
+	1,
+	6,
+	12,
+	24,
+	36,
+	60,
+	120
 ];
 var RANGE_KEY = "yuvomi-net-worth-history.range.v1";
 var SERIES_KEY = "yuvomi-net-worth-history.visible-series.v2";
@@ -903,11 +995,22 @@ function readVisible() {
 }
 function readRange() {
 	const saved = Number(storage()?.getItem(RANGE_KEY));
-	return RANGES.some(([months]) => months === saved) ? saved : 12;
+	return RANGES.includes(saved) ? saved : 12;
 }
 var colorOf = (index) => index < COLORS ? `nwh-c-${index + 1}` : "nwh-c-rest";
 function render(container, context = {}) {
 	const signal = context.signal ?? new AbortController().signal;
+	let current = new AbortController();
+	const start = () => mount(container, context, AbortSignal.any([signal, current.signal]));
+	const restart = () => {
+		current.abort();
+		current = new AbortController();
+		start();
+	};
+	window.addEventListener("locale-changed", restart, { signal });
+	start();
+}
+function mount(container, context, signal) {
 	const loader = createLoader(api, String(context.user?.id ?? ""), storage());
 	const visible = readVisible();
 	let range = readRange();
@@ -915,7 +1018,7 @@ function render(container, context = {}) {
 	let view = null;
 	let loading = null;
 	const toolbar = el("div", "page-toolbar");
-	toolbar.append(el("h1", "page-toolbar__title", "資産推移"));
+	toolbar.append(el("h1", "page-toolbar__title", tr("menu")));
 	const body = el("div", "app-page__body");
 	const root = el("section", "page-section nwh");
 	body.append(root);
@@ -923,18 +1026,18 @@ function render(container, context = {}) {
 	const heroText = el("div");
 	const total = el("p", "nwh-hero__value", "—");
 	const change = el("p", "nwh-hero__change");
-	heroText.append(el("p", "nwh-note", "世帯総資産（現在）"), total, change);
-	const record = button("残高を記録", "nwh-button nwh-button--primary");
+	heroText.append(el("p", "nwh-note", tr("now", { label: tr("total") })), total, change);
+	const record = button(tr("record"), "nwh-button nwh-button--primary");
 	record.disabled = true;
-	const reload = button("再読み込み", "nwh-button");
+	const reload = button(tr("reload"), "nwh-button");
 	const actions = el("div", "nwh-actions");
 	actions.append(record, reload);
 	hero.append(heroText, actions);
 	const ranges = el("div", "nwh-ranges");
 	ranges.setAttribute("role", "group");
-	ranges.setAttribute("aria-label", "表示期間");
-	const rangeButtons = RANGES.map(([months, label]) => {
-		const node = button(label, "nwh-range");
+	ranges.setAttribute("aria-label", tr("range.label"));
+	const rangeButtons = RANGES.map((months) => {
+		const node = button(months === 1 ? tr("range.this_month") : period(months), "nwh-range");
 		node.setAttribute("aria-pressed", String(months === range));
 		node.addEventListener("click", () => {
 			if (months === range) return;
@@ -955,11 +1058,11 @@ function render(container, context = {}) {
 	const chart = el("div", "nwh-chart");
 	const cards = el("div", "nwh-cards");
 	cards.setAttribute("role", "group");
-	cards.setAttribute("aria-label", "グラフに表示する項目");
+	cards.setAttribute("aria-label", tr("chart.items"));
 	const warning = el("p", "nwh-notice nwh-notice--warning");
 	warning.hidden = true;
 	const details = el("details", "nwh-details");
-	const summary = el("summary");
+	const summary = el("summary", void 0, tr("table.show"));
 	const tableHost = el("div", "nwh-table-wrap");
 	details.append(summary, tableHost);
 	root.append(hero, notice, ranges, status, chart, cards, warning, details);
@@ -967,7 +1070,7 @@ function render(container, context = {}) {
 	/** 線とカードにする項目。先頭が世帯総資産。 */
 	const allSeries = () => [{
 		id: null,
-		name: "世帯総資産",
+		name: tr("total"),
 		className: "nwh-c-total"
 	}, ...(view?.accounts ?? []).map(({ id, name }, i) => ({
 		id,
@@ -979,7 +1082,7 @@ function render(container, context = {}) {
 		if (!view) return;
 		const series = allSeries().filter(isVisible);
 		if (series.length) drawChart(chart, view, series);
-		else chart.replaceChildren(el("p", "nwh-empty", "下の項目を押すとグラフに表示されます。"));
+		else chart.replaceChildren(el("p", "nwh-empty", tr("chart.empty")));
 	};
 	const drawCards = () => {
 		const now = view?.points.at(-1);
@@ -1009,9 +1112,9 @@ function render(container, context = {}) {
 		const table = el("table", "nwh-table");
 		const head = table.createTHead().insertRow();
 		const titles = [
-			daily ? "日付" : "月",
-			"世帯総資産",
-			daily ? "前日比" : "前月比"
+			tr(daily ? "date" : "month"),
+			tr("total"),
+			tr(daily ? "delta.daily" : "delta.monthly")
 		];
 		for (const text of [...titles, ...accounts.map((account) => account.name)]) {
 			const cell = el("th", void 0, text);
@@ -1025,7 +1128,7 @@ function render(container, context = {}) {
 			const delta = point.total - (points[i - 1] ?? previous).total;
 			const label = daily ? dateLabel(point.date) : monthLabel(point.date);
 			const row = rows.insertRow();
-			const heading = el("th", void 0, i === points.length - 1 ? `${label}（現在）` : label);
+			const heading = el("th", void 0, i === points.length - 1 ? tr("now", { label }) : label);
 			heading.scope = "row";
 			row.append(heading, el("td", void 0, yen(point.total)), el("td", trend(delta), signedYen(delta)), ...accounts.map(({ id }) => el("td", void 0, yen(point.balances.get(id) ?? 0))));
 		}
@@ -1033,11 +1136,8 @@ function render(container, context = {}) {
 	};
 	const drawWarning = ({ accounts, firstEntryMonth, firstLinkedMonth }) => {
 		const messages = [];
-		if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) {
-			const until = firstLinkedMonth ? `${monthLabel(firstLinkedMonth)}より前` : "この期間";
-			messages.push(`${until}の取引には口座が設定されていないため、残高の増減に反映されていません。家計簿で取引の「口座」を設定すると反映されます。`);
-		}
-		if (accounts.some(({ currency }) => (currency ?? "JPY") !== "JPY")) messages.push("円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。");
+		if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) messages.push(firstLinkedMonth ? tr("warn.unlinked_before", { month: monthLabel(firstLinkedMonth) }) : tr("warn.unlinked"));
+		if (accounts.some(({ currency }) => (currency ?? "JPY") !== "JPY")) messages.push(tr("warn.currency"));
 		warning.textContent = messages.join("\n");
 		warning.hidden = messages.length === 0;
 	};
@@ -1047,8 +1147,7 @@ function render(container, context = {}) {
 		const now = view.points.at(-1)?.total ?? 0;
 		const diff = now - view.previous.total;
 		total.textContent = yen(now);
-		change.replaceChildren(el("strong", trend(diff), signedYen(diff)), `（${dateLabel(view.previous.date)}から）`);
-		summary.textContent = view.daily ? "日ごとの金額を表で見る" : "月ごとの金額を表で見る";
+		change.replaceChildren(el("strong", trend(diff), signedYen(diff)), ` ${tr("since", { date: dateLabel(view.previous.date) })}`);
 		record.disabled = false;
 		root.classList.add("nwh--ready");
 		drawCards();
@@ -1063,7 +1162,7 @@ function render(container, context = {}) {
 		const active = AbortSignal.any([signal, controller.signal]);
 		let frame = 0;
 		status.classList.remove("nwh-error");
-		status.textContent = snapshot ? "最新の内容を確認しています…" : "読み込んでいます…";
+		status.textContent = tr(snapshot ? "status.checking" : "status.loading");
 		try {
 			const result = await loader.load({
 				range,
@@ -1071,7 +1170,10 @@ function render(container, context = {}) {
 				signal: active,
 				onProgress(partial, done, count) {
 					if (active.aborted) return;
-					if (done < count) status.textContent = `読み込んでいます… ${done} / ${count} か月`;
+					if (done < count) status.textContent = tr("status.progress", {
+						done,
+						total: count
+					});
 					snapshot = partial;
 					frame ||= requestAnimationFrame(() => {
 						frame = 0;
@@ -1091,13 +1193,13 @@ function render(container, context = {}) {
 				record.disabled = true;
 				warning.hidden = true;
 				root.classList.remove("nwh--ready");
-				status.textContent = "口座がありません。家計簿の「口座」で登録してください。";
+				status.textContent = tr("status.no_accounts");
 			}
 		} catch (error) {
 			if (active.aborted) return;
-			const reason = error instanceof Error ? error.message : "不明なエラー";
+			const failed = tr("status.failed", { reason: errorText(error) });
 			status.classList.add("nwh-error");
-			status.textContent = `読み込めませんでした: ${reason}${snapshot ? "（前回までの内容を表示しています）" : ""}`;
+			status.textContent = snapshot ? `${failed} ${tr("status.cached")}` : failed;
 		}
 	};
 	reload.addEventListener("click", () => {

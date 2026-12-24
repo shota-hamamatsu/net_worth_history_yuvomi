@@ -1,16 +1,20 @@
 {
   "manifestVersion": 1,
   "id": "net-worth-history",
-  "name": "資産推移",
-  "version": "2.0.2",
-  "description": "家計簿の口座残高と取引から、世帯総資産と口座ごとの推移をグラフで表示します。指定日の残高との差額を取引として登録できます。",
+  "name": "Net Worth History",
+  "version": "2.1.0",
+  "description": "Charts your household net worth and each account from the budget ledger. You can also record the balance on a given day, and the difference is saved as a transaction.",
   "entry": "index.js",
   "style": "style.css",
   "icon": "chart-no-axes-combined",
   "accent": "#0f766e",
+  "i18n": {
+    "defaultLocale": "en"
+  },
   "menu": {
     "show": true,
-    "label": "資産推移",
+    "label": "Net Worth History",
+    "labelKey": "menu",
     "icon": "chart-no-axes-combined",
     "order": 80
   },
