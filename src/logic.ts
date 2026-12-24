@@ -1,13 +1,13 @@
-// 日付・残高・目盛りの計算。画面にもAPIにも依存しない純粋関数だけを置く。
+// Date, balance, and tick calculations. Only pure functions that depend on neither the UI nor the API.
 
 export interface Account {
     id: number;
     name: string;
-    balance: number; // 今日時点の残高
-    currency: string | null; // null は家計簿の基準通貨
+    balance: number; // balance as of today
+    currency: string | null; // null is the budget's base currency
 }
 
-/** GET /budget が返す取引のうち使う項目。 */
+/** The fields we use from the transactions returned by GET /budget. */
 export interface Entry {
     id: number;
     title: string | null;
@@ -20,12 +20,12 @@ export interface Entry {
     transfer_entry_id: number | null;
 }
 
-/** 1日・1口座ごとの増減の合計。 */
+/** Total change per day and account. */
 export type DayRow = [date: string, accountId: number, amount: number];
 
 export interface MonthData {
     rows: DayRow[];
-    hasUnlinked: boolean; // 口座が未設定の確定取引があるか
+    hasUnlinked: boolean; // whether there are confirmed transactions without an account
 }
 
 export interface Snapshot {
@@ -34,7 +34,7 @@ export interface Snapshot {
     today: string;
 }
 
-/** ある日の終わりの残高。 */
+/** Balances at the end of a given day. */
 export interface Point {
     date: string;
     balances: Map<number, number>;
@@ -45,14 +45,14 @@ export interface View {
     accounts: Account[];
     daily: boolean;
     points: Point[];
-    previous: Point; // points[0] の1つ前（最初の増減と期間増減の基準）
+    previous: Point; // the one before points[0] (the base for the first change and the change over the period)
     firstEntryMonth: string | null;
     firstLinkedMonth: string | null;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const pad = (value: number): string => String(value).padStart(2, '0');
-/** 小数の足し引きで出る誤差を落とす。 */
+/** Removes the error that comes from adding and subtracting decimals. */
 export const cents = (value: number): number => Math.round(value * 100) / 100;
 
 function dateKey(date: Date): string {
@@ -85,7 +85,7 @@ export function monthEnd(month: string): string {
     return dateKey(new Date(year, m, 0));
 }
 
-/** current から過去へ count か月分（新しい順）。 */
+/** count months going back from current (newest first). */
 export function recentMonths(current: string, count: number): string[] {
     return Array.from({ length: count }, (_, i) => shiftMonth(current, -i));
 }
@@ -94,7 +94,7 @@ export function isValidDate(date: string): boolean {
     return DATE_RE.test(date) && shiftDate(date, 0) === date;
 }
 
-/** 取引を1日・1口座ごとの増減にまとめる。未確定の取引は残高に入らないので除く。 */
+/** Groups transactions into changes per day and account. Unconfirmed transactions are excluded because they do not count toward balances. */
 export function aggregate(entries: Entry[]): MonthData {
     const sums = new Map<string, DayRow>();
     let hasUnlinked = false;
@@ -112,7 +112,7 @@ export function aggregate(entries: Entry[]): MonthData {
     return { rows: [...sums.values()], hasUnlinked };
 }
 
-/** 今月から途切れずに読み込めている月数。 */
+/** The number of months loaded without a gap, counting back from this month. */
 export function loadedMonths(months: Map<string, MonthData>, today: string): number {
     let count = 0;
     while (months.has(shiftMonth(monthOf(today), -count))) count += 1;
@@ -120,8 +120,8 @@ export function loadedMonths(months: Map<string, MonthData>, today: string): num
 }
 
 /**
- * 今日の残高から取引をさかのぼって引き、各日の終わりの残高を求める。
- * dates は昇順。最も古い日付より後の月がすべて months にあること。
+ * Subtracts transactions backward from today's balance to get the balance at the end of each day.
+ * dates is in ascending order. months must contain every month after the oldest date.
  */
 export function balancesAt(snapshot: Snapshot, dates: string[]): Point[] {
     const { accounts, months, today } = snapshot;
@@ -145,7 +145,7 @@ export function balancesAt(snapshot: Snapshot, dates: string[]): Point[] {
     return points.reverse();
 }
 
-/** 表示期間（月数。1は今月を日ごと）のグラフと表に使うデータ。 */
+/** Data for the chart and table over the displayed period (in months; 1 is this month by day). */
 export function buildView(snapshot: Snapshot, range: number): View | null {
     const { accounts, months, today } = snapshot;
     const current = monthOf(today);
@@ -167,7 +167,7 @@ export function buildView(snapshot: Snapshot, range: number): View | null {
     if (daily) {
         for (let date = `${current}-01`; date <= today; date = shiftDate(date, 1)) dates.push(date);
     } else {
-        // 取引が1件も無い古い月は、横線が続くだけなので表示しない
+        // Older months without any transactions would only be a flat line, so do not show them
         const start = shiftMonth(current, 1 - count);
         const first = firstEntryMonth && firstEntryMonth > start ? firstEntryMonth : start;
         for (let month = first; month < current; month = shiftMonth(month, 1)) {
@@ -181,12 +181,12 @@ export function buildView(snapshot: Snapshot, range: number): View | null {
     return { accounts, daily, points, previous, firstEntryMonth, firstLinkedMonth };
 }
 
-/** グラフの線1本。id が null なら合計。 */
+/** One line in the chart. If id is null, it is the total. */
 export function valueOf(point: Point, id: number | null): number {
     return id === null ? point.total : (point.balances.get(id) ?? 0);
 }
 
-/** 0を必ず含む、1・2・5×10^n 刻みの目盛り（昇順）。 */
+/** Ticks in steps of 1, 2, or 5 × 10^n that always include 0 (ascending). */
 export function niceTicks(values: number[], intervals: number): number[] {
     const max = Math.max(0, ...values);
     const min = Math.min(0, ...values);
@@ -199,8 +199,8 @@ export function niceTicks(values: number[], intervals: number): number[] {
 }
 
 /**
- * 「1,250,000」「1.250.000」「１２５００００円」「-5000」などを整数にする。読めなければ null。
- * 円に小数は無いので、最後の区切りの後ろが3桁のときだけ桁区切りとみなす（「1,5」は読まない）。
+ * Turns input such as "1,250,000", "1.250.000", "１２５００００円", or "-5000" into an integer, or null if it cannot be read.
+ * Yen has no decimals, so a separator counts as digit grouping only when 3 digits follow the last one ("1,5" is not read).
  */
 export function parseYen(text: string): number | null {
     const normalized = text

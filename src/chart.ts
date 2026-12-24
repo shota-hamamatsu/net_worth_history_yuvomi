@@ -1,4 +1,4 @@
-// 資産推移（折れ線）と増減（棒）を、横軸をそろえて1つのSVGに描く。
+// Draws net worth (lines) and its changes (bars) in one SVG with a shared horizontal axis.
 import { el, svg, trend } from './dom.ts';
 import {
     axisLabel,
@@ -13,9 +13,9 @@ import {
 import { type View, niceTicks, valueOf } from './logic.ts';
 
 export interface Series {
-    id: number | null; // null は世帯総資産
+    id: number | null; // null is household net worth
     name: string;
-    className: string; // 色（style.css の nwh-c-*）
+    className: string; // color (nwh-c-* in style.css)
 }
 
 const LINE_HEIGHT = 240;
@@ -28,7 +28,7 @@ const LABEL_GAP = 14;
 
 const canvas = document.createElement('canvas').getContext('2d');
 
-/** 軸の文字（12px）の幅。言語によって大きく違うため実際に測る。 */
+/** Width of the axis text (12px). Measured, because it varies widely between languages. */
 function textWidth(text: string): number {
     if (!canvas) return text.length * 9;
     canvas.font = `12px ${getComputedStyle(document.body).fontFamily}`;
@@ -36,8 +36,8 @@ function textWidth(text: string): number {
 }
 
 /**
- * 目盛りと、縦軸の下端。わずかなマイナス（カード払いなど）のために目盛り1つ分の余白を
- * 空けないよう、下端は目盛りではなく実際の最小値に合わせる。
+ * The ticks and the bottom of the vertical axis. The bottom follows the actual minimum rather than a tick,
+ * so that a slightly negative value (such as card payments) does not leave a whole tick of empty space.
  */
 function axis(values: number[], intervals: number): [ticks: number[], min: number] {
     const ticks = niceTicks(values, intervals);
@@ -47,7 +47,7 @@ function axis(values: number[], intervals: number): [ticks: number[], min: numbe
     return [ticks.filter((tick) => tick >= min), min];
 }
 
-/** host にグラフを描く。幅が変わったら描き直すのは呼び出し側の役目。 */
+/** Draws the chart in host. The caller is responsible for redrawing when the width changes. */
 export function drawChart(host: HTMLElement, view: View, series: Series[]): void {
     const { points, previous, daily } = view;
     const width = Math.max(host.clientWidth, 280);
@@ -104,7 +104,7 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
         ),
     );
 
-    // 右端（現在）から等間隔に、重ならない数だけ日付を出す
+    // Show evenly spaced dates from the right end (now), as many as fit without overlapping
     const dayText = daily ? shortDay : shortMonth;
     const labelWidth = Math.max(...points.map(({ date }) => textWidth(dayText(date))));
     const every = Math.max(1, Math.ceil((labelWidth + LABEL_GAP) / band));
@@ -142,7 +142,7 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
         visibility: 'hidden',
     });
     chart.append(crosshair);
-    // 合計の線が一番上に来るよう、口座の線から描く
+    // Draw the account lines first so that the total line ends up on top
     const ordered = [...series].reverse();
     const dots = ordered.map(({ id, className }) => {
         const path = points
@@ -155,7 +155,7 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
     });
 
     const tooltip = el('div', 'nwh-tooltip');
-    // グラフは常に左から右。吹き出しの中だけ文書の向きに合わせる
+    // The chart always runs left to right. Only the tooltip content follows the document direction
     host.dir = 'ltr';
     tooltip.dir = document.documentElement.dir;
     tooltip.hidden = true;
@@ -217,11 +217,11 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
     chart.addEventListener('pointermove', fromPointer);
     chart.addEventListener('pointerdown', fromPointer);
     chart.addEventListener('pointerleave', (event) => {
-        if (event.pointerType === 'mouse') hide(); // タッチでは指を離しても値を残す
+        if (event.pointerType === 'mouse') hide(); // on touch, keep the values after the finger is lifted
     });
     chart.addEventListener('blur', hide);
     chart.addEventListener('keydown', (event) => {
-        const from = active < 0 ? points.length : active; // 最初の1回は現在から始める
+        const from = active < 0 ? points.length : active; // the first press starts from now
         const next = { ArrowLeft: from - 1, ArrowRight: from + 1, Home: 0, End: last }[event.key];
         if (event.key === 'Escape') hide();
         if (next === undefined) return;

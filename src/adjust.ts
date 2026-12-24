@@ -1,4 +1,4 @@
-// 「ある日の残高」を入力し、帳簿との差額を通常の取引として登録する処理。
+// Takes the balance on a given day and saves the difference from the ledger as a regular transaction.
 import type { Api } from '/api.js';
 import { type Key, ModuleError } from './keys.ts';
 import { type Loader, getWithRetry } from './loader.ts';
@@ -12,7 +12,7 @@ import {
     shiftMonth,
 } from './logic.ts';
 
-/** この名前の取引を「前回の調整」とみなす。v1 で登録した分も更新できるよう変更しない。 */
+/** Transactions with this name are treated as the previous adjustment. Do not change it, so that those saved by v1 can still be updated. */
 export const ADJUSTMENT_TITLE = '資産推移モジュールによる残高調整';
 export const MAX_MONTHS = 120;
 
@@ -23,15 +23,15 @@ export interface Request {
     today: string;
 }
 
-/** 登録前に利用者へ見せる内容。 */
+/** What the user is shown before saving. */
 export interface Plan {
-    ledger: number; // 調整前の、その日の終わりの残高
-    correction: number; // 入力額 − ledger
+    ledger: number; // balance at the end of that day, before the adjustment
+    correction: number; // entered amount − ledger
     action: 'none' | 'create' | 'update' | 'delete';
     entryId: number | null;
-    amount: number; // 登録・更新後の調整取引の金額
+    amount: number; // amount of the adjustment transaction after saving or updating
     previousAmount: number;
-    category: Category | null; // null なら変更しない
+    category: Category | null; // null means leave it unchanged
 }
 
 interface Category {
@@ -49,7 +49,7 @@ export function validateRequest(request: Request): Key | null {
     return null;
 }
 
-/** entries には request.date の月から今月までの全取引が必要。 */
+/** entries must contain every transaction from the month of request.date through this month. */
 function planAdjustment(
     account: Account,
     entries: Entry[],
@@ -92,7 +92,7 @@ export function samePlan(a: Plan, b: Plan): boolean {
     );
 }
 
-/** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
+/** The first category for income and for expenses (chosen the same way as yuvomi's default). */
 async function defaultCategory(
     api: Api,
     amount: number,
@@ -115,7 +115,7 @@ async function defaultCategory(
     return { key, name: String(first['label'] || first['name'] || key) };
 }
 
-/** 最新の取引から登録内容を決める。書き込みはしない。 */
+/** Decides what to save from the latest transactions. Does not write anything. */
 export async function preparePlan(
     api: Api,
     loader: Loader,
@@ -130,7 +130,7 @@ export async function preparePlan(
     const account = accounts.find((item) => item.id === request.accountId);
     if (!account) throw new ModuleError('error.account');
     const plan = planAdjustment(account, entries, request);
-    // 符号が同じ更新なら、利用者が直したカテゴリを残す
+    // If the update keeps the same sign, keep the category the user corrected
     const needsCategory =
         plan.action === 'create' ||
         (plan.action === 'update' && plan.amount < 0 !== plan.previousAmount < 0);
@@ -145,7 +145,7 @@ export async function applyPlan(
     idempotencyKey: string,
 ): Promise<void> {
     const { category } = plan;
-    // 書き込みは画面を離れても中断しない（登録されたか分からなくなるため signal を渡さない）
+    // Writes are not aborted when the user leaves the page (no signal is passed, since we could not tell whether it was saved)
     if (plan.action === 'delete') {
         await api.delete(`/budget/${plan.entryId}`);
     } else if (plan.action === 'update') {

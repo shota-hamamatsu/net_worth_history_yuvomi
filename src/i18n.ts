@@ -1,4 +1,4 @@
-// 表示言語に合わせた文言・日付・数値の整形。
+// Formats text, dates, and numbers for the display language.
 import * as i18n from '/i18n.js';
 import { type Key, ModuleError } from './keys.ts';
 
@@ -37,13 +37,13 @@ function cached<T extends Intl.NumberFormat | Intl.DateTimeFormat>(
 
 function number(value: number, options: Intl.NumberFormatOptions, locale = region()): string {
     const format = cached(locale, options, () => new Intl.NumberFormat(locale, options));
-    // アラビア語は narrowSymbol でも「JP¥」になり、右から左の文中で並びが崩れる
+    // In Arabic even narrowSymbol gives "JP¥", which gets out of order in right-to-left text
     return format.format(value).replace('JP¥', '¥');
 }
 
 function day(date: string, options: Intl.DateTimeFormatOptions): string {
     const locale = language();
-    // 集計が西暦の月単位なので、ペルシア語などでも西暦で表示する
+    // Totals are grouped by Gregorian month, so use the Gregorian calendar even in Persian and similar languages
     const all = { ...options, calendar: 'gregory', timeZone: 'UTC' };
     return cached(locale, all, () => new Intl.DateTimeFormat(locale, all)).format(
         new Date(`${date}T00:00:00Z`),
@@ -67,7 +67,7 @@ export const plainNumber = (value: number): string => number(value, {});
 export const axisLabel = (value: number): string =>
     number(value, { ...YEN, notation: 'compact', maximumFractionDigits: 1 });
 
-/** 「6か月」「1年」など。 */
+/** "6 months", "1 year", and so on. */
 export function period(months: number): string {
     const [value, unit] = months < 12 ? [months, 'month'] : [months / 12, 'year'];
     return number(value, { style: 'unit', unit, unitDisplay: 'short' }, language());
@@ -75,7 +75,7 @@ export function period(months: number): string {
 
 export const monthLabel = (date: string): string => day(date, { year: 'numeric', month: 'long' });
 export const dateLabel = (date: string): string => day(date, { dateStyle: 'long' });
-/** グラフは常に左から右なので、アラビア語の日付に入る向きの制御文字を外す。 */
+/** The chart always runs left to right, so remove the direction control characters found in Arabic dates. */
 const plain = (text: string): string => text.replace(/[\u200e\u200f\u061c]/g, '');
 
 export const shortMonth = (date: string): string =>

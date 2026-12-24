@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 const DIR = new URL('../modules/net-worth-history/locales/', import.meta.url);
-// yuvomi の public/locales と同じ27言語
+// The same 27 languages as yuvomi's public/locales
 const LOCALES =
     'ar cs de el en es fa fil fr hi hu id it ja ko nb nl pl pt pt-BR ru sv tr uk vi zh zh-Hant';
 

@@ -18,7 +18,7 @@ class MemoryStore implements Store {
 const budgetCalls = (ledger: Ledger): string[] =>
     ledger.requests.filter((name) => name.startsWith('GET /budget?'));
 
-/** 帳簿を直接たどった正しい残高と、モジュールの計算結果を比べる。 */
+/** Compares the module's results with the correct balances obtained by walking through the ledger directly. */
 function assertCorrect(
     ledger: Ledger,
     result: Parameters<typeof buildView>[0],
@@ -191,7 +191,7 @@ test('読み込みに失敗しても、前回の内容から計算した残高�
     ledger.api.get = async (path, opts) => {
         const response = await get(path, opts);
         if (!path.includes('month=2026-05')) return response;
-        await new Promise((resolve) => setTimeout(resolve, 30)); // 今月が届いた後に失敗させる
+        await new Promise((resolve) => setTimeout(resolve, 30)); // fail after this month has arrived
         throw new Error('HTTP 500');
     };
     await assert.rejects(first.load({ range: 6, signal }), /HTTP 500/);

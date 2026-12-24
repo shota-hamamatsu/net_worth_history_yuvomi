@@ -1,5 +1,5 @@
-// yuvomi の家計簿APIのうち、このモジュールが使う部分だけを真似たメモリ上の実装。
-// プレビューとテストで共用する。データはすべて架空のもの。
+// An in-memory imitation of only the parts of yuvomi's budget API that this module uses.
+// Shared by the preview and the tests. All data is fictional.
 import { monthOf, shiftDate, shiftMonth } from '../src/logic.ts';
 
 export interface Row {
@@ -29,9 +29,9 @@ export class Ledger {
     latency = 0;
     active = 0;
     maxActive = 0;
-    /** 次のリクエストを失敗させる（1回ごとに先頭から使う）。 */
+    /** Makes the next requests fail (one is taken from the front each time). */
     failures: { status: number; message: string }[] = [];
-    /** 初めて開かれた月に作られる定期取引（yuvomi の挙動の再現）。 */
+    /** Recurring transactions created when a month is first opened (mimics yuvomi's behavior). */
     recurring: { account_id: number; amount: number; day: string } | null = null;
     private generated = new Set<string>();
     private replies = new Map<string, unknown>();
@@ -148,7 +148,7 @@ export class Ledger {
     }
 }
 
-/** プレビュー用の架空の家計。years 年分の給与・生活費・積立・カード払い。 */
+/** A fictional household for the preview: salary, living costs, savings, and card payments over the given number of years. */
 export function sampleLedger(today: string, years: number): Ledger {
     const ledger = new Ledger(today);
     ledger.accounts = [

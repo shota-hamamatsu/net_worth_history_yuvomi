@@ -1,4 +1,4 @@
-// yuvomi本体が提供する /api.js（ビルド時は外部扱い）。使う部分だけ型を付ける。
+// /api.js, provided by yuvomi itself (external at build time). Only the parts we use are typed.
 interface Options {
     signal?: AbortSignal;
     headers?: Record<string, string>;

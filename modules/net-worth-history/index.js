@@ -23,7 +23,7 @@ function trend(value) {
 	return rounded > 0 ? "nwh-up" : rounded < 0 ? "nwh-down" : "";
 }
 // src/keys.ts
-/** 画面で翻訳して表示するエラー。 */
+/** An error that is translated when shown on the page. */
 var ModuleError = class extends Error {
 	key;
 	constructor(key) {
@@ -84,7 +84,7 @@ var axisLabel = (value) => number(value, {
 	notation: "compact",
 	maximumFractionDigits: 1
 });
-/** 「6か月」「1年」など。 */
+/** "6 months", "1 year", and so on. */
 function period(months) {
 	const [value, unit] = months < 12 ? [months, "month"] : [months / 12, "year"];
 	return number(value, {
@@ -98,7 +98,7 @@ var monthLabel = (date) => day(date, {
 	month: "long"
 });
 var dateLabel = (date) => day(date, { dateStyle: "long" });
-/** グラフは常に左から右なので、アラビア語の日付に入る向きの制御文字を外す。 */
+/** The chart always runs left to right, so remove the direction control characters found in Arabic dates. */
 var plain = (text) => text.replace(/[\u200e\u200f\u061c]/g, "");
 var shortMonth = (date) => plain(day(date, {
 	year: "2-digit",
@@ -111,7 +111,7 @@ var shortDay = (date) => plain(day(date, {
 // src/logic.ts
 var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var pad = (value) => String(value).padStart(2, "0");
-/** 小数の足し引きで出る誤差を落とす。 */
+/** Removes the error that comes from adding and subtracting decimals. */
 var cents = (value) => Math.round(value * 100) / 100;
 function dateKey(date) {
 	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -140,14 +140,14 @@ function monthEnd(month) {
 	const [year, m] = parts(month);
 	return dateKey(new Date(year, m, 0));
 }
-/** current から過去へ count か月分（新しい順）。 */
+/** count months going back from current (newest first). */
 function recentMonths(current, count) {
 	return Array.from({ length: count }, (_, i) => shiftMonth(current, -i));
 }
 function isValidDate(date) {
 	return DATE_RE.test(date) && shiftDate(date, 0) === date;
 }
-/** 取引を1日・1口座ごとの増減にまとめる。未確定の取引は残高に入らないので除く。 */
+/** Groups transactions into changes per day and account. Unconfirmed transactions are excluded because they do not count toward balances. */
 function aggregate(entries) {
 	const sums = /* @__PURE__ */ new Map();
 	let hasUnlinked = false;
@@ -171,15 +171,15 @@ function aggregate(entries) {
 		hasUnlinked
 	};
 }
-/** 今月から途切れずに読み込めている月数。 */
+/** The number of months loaded without a gap, counting back from this month. */
 function loadedMonths(months, today) {
 	let count = 0;
 	while (months.has(shiftMonth(monthOf(today), -count))) count += 1;
 	return count;
 }
 /**
-* 今日の残高から取引をさかのぼって引き、各日の終わりの残高を求める。
-* dates は昇順。最も古い日付より後の月がすべて months にあること。
+* Subtracts transactions backward from today's balance to get the balance at the end of each day.
+* dates is in ascending order. months must contain every month after the oldest date.
 */
 function balancesAt(snapshot, dates) {
 	const { accounts, months, today } = snapshot;
@@ -202,7 +202,7 @@ function balancesAt(snapshot, dates) {
 	}
 	return points.reverse();
 }
-/** 表示期間（月数。1は今月を日ごと）のグラフと表に使うデータ。 */
+/** Data for the chart and table over the displayed period (in months; 1 is this month by day). */
 function buildView(snapshot, range) {
 	const { accounts, months, today } = snapshot;
 	const current = monthOf(today);
@@ -237,11 +237,11 @@ function buildView(snapshot, range) {
 		firstLinkedMonth
 	};
 }
-/** グラフの線1本。id が null なら合計。 */
+/** One line in the chart. If id is null, it is the total. */
 function valueOf(point, id) {
 	return id === null ? point.total : point.balances.get(id) ?? 0;
 }
-/** 0を必ず含む、1・2・5×10^n 刻みの目盛り（昇順）。 */
+/** Ticks in steps of 1, 2, or 5 × 10^n that always include 0 (ascending). */
 function niceTicks(values, intervals) {
 	const max = Math.max(0, ...values);
 	const min = Math.min(0, ...values);
@@ -258,8 +258,8 @@ function niceTicks(values, intervals) {
 	return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step);
 }
 /**
-* 「1,250,000」「1.250.000」「１２５００００円」「-5000」などを整数にする。読めなければ null。
-* 円に小数は無いので、最後の区切りの後ろが3桁のときだけ桁区切りとみなす（「1,5」は読まない）。
+* Turns input such as "1,250,000", "1.250.000", "１２５００００円", or "-5000" into an integer, or null if it cannot be read.
+* Yen has no decimals, so a separator counts as digit grouping only when 3 digits follow the last one ("1,5" is not read).
 */
 function parseYen(text) {
 	const normalized = text.normalize("NFKC").replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15)).replace(/[−‐ー]/g, "-").replace(/[\s円¥\\\u200e\u200f\u061c]/g, "");
@@ -276,15 +276,15 @@ var TOP = 12;
 var HEIGHT = 428;
 var LABEL_GAP = 14;
 var canvas = document.createElement("canvas").getContext("2d");
-/** 軸の文字（12px）の幅。言語によって大きく違うため実際に測る。 */
+/** Width of the axis text (12px). Measured, because it varies widely between languages. */
 function textWidth(text) {
 	if (!canvas) return text.length * 9;
 	canvas.font = `12px ${getComputedStyle(document.body).fontFamily}`;
 	return canvas.measureText(text).width;
 }
 /**
-* 目盛りと、縦軸の下端。わずかなマイナス（カード払いなど）のために目盛り1つ分の余白を
-* 空けないよう、下端は目盛りではなく実際の最小値に合わせる。
+* The ticks and the bottom of the vertical axis. The bottom follows the actual minimum rather than a tick,
+* so that a slightly negative value (such as card payments) does not leave a whole tick of empty space.
 */
 function axis(values, intervals) {
 	const ticks = niceTicks(values, intervals);
@@ -293,7 +293,7 @@ function axis(values, intervals) {
 	const min = Math.max(ticks[0] ?? 0, lowest - ((ticks.at(-1) ?? 0) - lowest) * .04);
 	return [ticks.filter((tick) => tick >= min), min];
 }
-/** host にグラフを描く。幅が変わったら描き直すのは呼び出し側の役目。 */
+/** Draws the chart in host. The caller is responsible for redrawing when the width changes. */
 function drawChart(host, view, series) {
 	const { points, previous, daily } = view;
 	const width = Math.max(host.clientWidth, 280);
@@ -514,7 +514,7 @@ function parseEntries(response) {
 		}];
 	});
 }
-/** 429（アクセス過多）のときだけ、間隔を空けて再試行する。 */
+/** Retries after a delay, only on 429 (too many requests). */
 async function getWithRetry(api, path, signal) {
 	for (let attempt = 0;; attempt += 1) {
 		signal.throwIfAborted();
@@ -529,7 +529,7 @@ async function getWithRetry(api, path, signal) {
 		}
 	}
 }
-/** 同時に最大 CONCURRENCY 件ずつ処理する。1件でも失敗したら残りを中断する。 */
+/** Processes at most CONCURRENCY items at a time. If any one fails, the rest are aborted. */
 async function runPool(items, signal, task) {
 	const controller = new AbortController();
 	const active = AbortSignal.any([signal, controller.signal]);
@@ -564,14 +564,14 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 	const months = new Map(Object.entries(initial?.months ?? {}));
 	let anchor = initial?.anchor ?? null;
 	let personal = initial?.personal;
-	/** 画面に渡す内容。読み込み中の months の変更が、表示中の残高に混ざらないよう写しを渡す。 */
+	/** What is passed to the UI. A copy, so that changes to months during loading do not mix into the displayed balances. */
 	const snapshotOf = (accounts, today) => ({
 		accounts,
 		months: new Map(months),
 		today
 	});
 	const fetchAccounts = async (signal) => parseAccounts(await getWithRetry(api, "/budget/accounts", signal));
-	/** 個人別家計簿モードか。共有モードでは scope を変えても結果が同じなので1回で済む。 */
+	/** Whether the budget is in personal mode. In shared mode every scope gives the same result, so one request is enough. */
 	const fetchPersonal = async (signal) => {
 		try {
 			const data = dataOf(await getWithRetry(api, "/preferences", signal));
@@ -586,7 +586,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 		const lists = await Promise.all(scopes.map(async (scope) => parseEntries(await getWithRetry(api, `/budget?month=${month}&scope=${scope}`, signal))));
 		return [...new Map(lists.flat().map((entry) => [entry.id, entry])).values()];
 	};
-	/** 保存しておいた残高と、今の残高から逆算した残高が一致するか。 */
+	/** Whether the stored balances match those calculated backward from the current balances. */
 	const anchorHolds = (accounts, today) => {
 		if (!anchor) return false;
 		const { date, balances } = anchor;
@@ -682,7 +682,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 	};
 }
 // src/adjust.ts
-/** この名前の取引を「前回の調整」とみなす。v1 で登録した分も更新できるよう変更しない。 */
+/** Transactions with this name are treated as the previous adjustment. Do not change it, so that those saved by v1 can still be updated. */
 var ADJUSTMENT_TITLE = "資産推移モジュールによる残高調整";
 function validateRequest(request) {
 	const { date, today } = request;
@@ -691,7 +691,7 @@ function validateRequest(request) {
 	if (monthOf(date) < shiftMonth(monthOf(today), -119)) return "error.too_old";
 	return null;
 }
-/** entries には request.date の月から今月までの全取引が必要。 */
+/** entries must contain every transaction from the month of request.date through this month. */
 function planAdjustment(account, entries, request) {
 	const { date, target, today } = request;
 	const own = entries.filter((entry) => entry.account_id === account.id && !entry.is_pending);
@@ -726,7 +726,7 @@ function planAdjustment(account, entries, request) {
 function samePlan(a, b) {
 	return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount && a.category?.key === b.category?.key;
 }
-/** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
+/** The first category for income and for expenses (chosen the same way as yuvomi's default). */
 async function defaultCategory(api, amount, lang, signal) {
 	const type = amount < 0 ? "expense" : "income";
 	const [first] = ((await getWithRetry(api, `/budget/categories?lang=${encodeURIComponent(lang)}`, signal))?.data ?? []).filter((item) => item["type"] === type && typeof item["key"] === "string").sort((a, b) => Number(a["sort_order"]) - Number(b["sort_order"]));
@@ -737,7 +737,7 @@ async function defaultCategory(api, amount, lang, signal) {
 		name: String(first["label"] || first["name"] || key)
 	};
 }
-/** 最新の取引から登録内容を決める。書き込みはしない。 */
+/** Decides what to save from the latest transactions. Does not write anything. */
 async function preparePlan(api, loader, request, lang, signal) {
 	const months = recentMonths(monthOf(request.today), 120).filter((month) => month >= monthOf(request.date));
 	const { accounts, entries } = await loader.fetchFresh(months, signal);
@@ -1067,7 +1067,7 @@ function mount(container, context, signal) {
 	details.append(summary, tableHost);
 	root.append(hero, notice, ranges, status, chart, cards, warning, details);
 	container.replaceChildren(toolbar, body);
-	/** 線とカードにする項目。先頭が世帯総資産。 */
+	/** Items shown as lines and cards. The first is household net worth. */
 	const allSeries = () => [{
 		id: null,
 		name: tr("total"),

@@ -1,4 +1,4 @@
-/* yuvomi のデザイントークンの代わり（近い値）。本物は yuvomi の tokens.css。 */
+/* Stands in for yuvomi's design tokens (approximate values). The real ones are in yuvomi's tokens.css. */
 :root {
     --color-bg: #faf9f7;
     --color-surface: #ffffff;

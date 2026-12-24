@@ -1,4 +1,4 @@
-// DOM作成の小さな補助関数。文字列は textContent で入れるのでエスケープ不要。
+// Small helpers for creating DOM elements. Strings are set through textContent, so no escaping is needed.
 export function el<K extends keyof HTMLElementTagNameMap>(
     tag: K,
     className?: string,

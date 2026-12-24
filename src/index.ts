@@ -11,10 +11,10 @@ interface Context {
     user?: { id?: number | string } | null;
 }
 
-const RANGES = [1, 6, 12, 24, 36, 60, 120]; // 月数。1は今月を日ごと
+const RANGES = [1, 6, 12, 24, 36, 60, 120]; // in months; 1 is this month by day
 const RANGE_KEY = 'yuvomi-net-worth-history.range.v1';
-const SERIES_KEY = 'yuvomi-net-worth-history.visible-series.v2'; // v1.0.17 の選択を引き継ぐ
-const COLORS = 7; // style.css の nwh-c-1〜7。8口座目以降は灰色
+const SERIES_KEY = 'yuvomi-net-worth-history.visible-series.v2'; // carries over the selection from v1.0.17
+const COLORS = 7; // nwh-c-1 to 7 in style.css; gray from the 8th account on
 
 interface Visible {
     total: boolean;
@@ -25,7 +25,7 @@ function storage(): Storage | null {
     try {
         return window.localStorage;
     } catch {
-        return null; // ブラウザの設定で禁止されている
+        return null; // blocked by the browser settings
     }
 }
 
@@ -33,7 +33,7 @@ function write(key: string, value: string): void {
     try {
         storage()?.setItem(key, value);
     } catch {
-        // 保存できなくても、この画面の表示には影響しない
+        // Failing to save does not affect what this page shows
     }
 }
 
@@ -74,7 +74,7 @@ function mount(container: HTMLElement, context: Context, signal: AbortSignal): v
     let view: View | null = null;
     let loading: AbortController | null = null;
 
-    // --- 画面の骨組み ---
+    // --- Page skeleton ---
     const toolbar = el('div', 'page-toolbar');
     toolbar.append(el('h1', 'page-toolbar__title', tr('menu')));
     const body = el('div', 'app-page__body');
@@ -132,8 +132,8 @@ function mount(container: HTMLElement, context: Context, signal: AbortSignal): v
     root.append(hero, notice, ranges, status, chart, cards, warning, details);
     container.replaceChildren(toolbar, body);
 
-    // --- 描画 ---
-    /** 線とカードにする項目。先頭が世帯総資産。 */
+    // --- Rendering ---
+    /** Items shown as lines and cards. The first is household net worth. */
     const allSeries = (): Series[] => [
         { id: null, name: tr('total'), className: 'nwh-c-total' },
         ...(view?.accounts ?? []).map(({ id, name }, i) => ({ id, name, className: colorOf(i) })),
@@ -243,7 +243,7 @@ function mount(container: HTMLElement, context: Context, signal: AbortSignal): v
         drawWarning(view);
     };
 
-    // --- 読み込み ---
+    // --- Loading ---
     const load = async (force = false): Promise<void> => {
         loading?.abort();
         const controller = new AbortController();
@@ -262,7 +262,7 @@ function mount(container: HTMLElement, context: Context, signal: AbortSignal): v
                     if (done < count)
                         status.textContent = tr('status.progress', { done, total: count });
                     snapshot = partial;
-                    // 1画面分の更新にまとめ、月が届くたびに描き直さない
+                    // Batch updates into one frame instead of redrawing each time a month arrives
                     frame ||= requestAnimationFrame(() => {
                         frame = 0;
                         if (!active.aborted) redraw();
@@ -323,7 +323,7 @@ function mount(container: HTMLElement, context: Context, signal: AbortSignal): v
     observer.observe(chart);
     signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 
-    // 前回の内容をすぐ出し、裏で最新に差し替える
+    // Show the previous content immediately, then replace it with the latest in the background
     snapshot = loader.cached();
     redraw();
     void load();

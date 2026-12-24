@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
-// プレビュー用サーバー。yuvomiの /api.js と /i18n.js をモックに差し替える。
+// Preview server. Replaces yuvomi's /api.js and /i18n.js with mocks.
 export default defineConfig({
     publicDir: false,
     resolve: {

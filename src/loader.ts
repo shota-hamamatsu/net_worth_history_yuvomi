@@ -1,4 +1,4 @@
-// yuvomi の家計簿APIからの読み込みと、ブラウザ内キャッシュ。
+// Loading from yuvomi's budget API, and the in-browser cache.
 import type { Api } from '/api.js';
 import { ModuleError } from './keys.ts';
 import {
@@ -20,10 +20,10 @@ export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export const CACHE_KEY = 'yuvomi-net-worth-history.cache.v2';
 const OLD_CACHE_KEY = 'yuvomi-net-worth-history.month-cache.v1';
-const CONCURRENCY = 6; // yuvomi の上限は1分300リクエスト
+const CONCURRENCY = 6; // yuvomi's limit is 300 requests per minute
 const RETRY_MS = [2000, 5000, 10000, 20000];
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const FRESH_MONTHS = 2; // 今月と先月は毎回取り直す
+const FRESH_MONTHS = 2; // this month and last month are always refetched
 
 type CachedMonth = MonthData & { at: number };
 
@@ -36,7 +36,7 @@ interface Cache {
     anchor: Anchor;
 }
 
-/** ある日の終わりの各口座残高。古い月の取引が後から変わると、ここがずれる。 */
+/** Each account's balance at the end of a given day. It no longer matches if transactions in an older month change later. */
 interface Anchor {
     date: string;
     balances: Record<string, number>;
@@ -92,7 +92,7 @@ export function parseEntries(response: unknown): Entry[] {
     });
 }
 
-/** 429（アクセス過多）のときだけ、間隔を空けて再試行する。 */
+/** Retries after a delay, only on 429 (too many requests). */
 export async function getWithRetry(api: Api, path: string, signal: AbortSignal): Promise<unknown> {
     for (let attempt = 0; ; attempt += 1) {
         signal.throwIfAborted();
@@ -108,7 +108,7 @@ export async function getWithRetry(api: Api, path: string, signal: AbortSignal):
     }
 }
 
-/** 同時に最大 CONCURRENCY 件ずつ処理する。1件でも失敗したら残りを中断する。 */
+/** Processes at most CONCURRENCY items at a time. If any one fails, the rest are aborted. */
 async function runPool<T>(
     items: T[],
     signal: AbortSignal,
@@ -134,9 +134,9 @@ async function runPool<T>(
 
 function readCache(store: Store | null, user: string): Cache | null {
     try {
-        store?.removeItem(OLD_CACHE_KEY); // v1 は取引名まで保存していたので消す
+        store?.removeItem(OLD_CACHE_KEY); // v1 also stored transaction names, so delete it
         const cache = JSON.parse(store?.getItem(CACHE_KEY) ?? 'null') as Cache | null;
-        // 同じブラウザを使う別の人の残高は表示しない
+        // Do not show the balances of another person using the same browser
         if (!cache || cache.user !== user || !Array.isArray(cache.accounts)) return null;
         if (!isObject(cache.months) || !isObject(cache.anchor?.balances)) return null;
         return cache;
@@ -149,15 +149,15 @@ export interface LoadOptions {
     range: number;
     force?: boolean;
     signal: AbortSignal;
-    /** 途中経過。新しい月から順に届く。 */
+    /** Partial results. They arrive starting from the newest month. */
     onProgress?: (snapshot: Snapshot, done: number, total: number) => void;
 }
 
 export interface Loader {
-    /** 前回保存した内容。通信せずにすぐ表示するためのもの。 */
+    /** The previously stored content, for showing immediately without any requests. */
     cached(): Snapshot | null;
     load(options: LoadOptions): Promise<Snapshot>;
-    /** months の取引と口座残高を必ずサーバーから取り直す。 */
+    /** Always refetches the transactions in months and the account balances from the server. */
     fetchFresh(
         months: string[],
         signal: AbortSignal,
@@ -173,9 +173,9 @@ export function createLoader(
     const initial = readCache(store, user);
     const months = new Map<string, CachedMonth>(Object.entries(initial?.months ?? {}));
     let anchor: Anchor | null = initial?.anchor ?? null;
-    let personal = initial?.personal; // months を読んだときのモード
+    let personal = initial?.personal; // the mode when months was loaded
 
-    /** 画面に渡す内容。読み込み中の months の変更が、表示中の残高に混ざらないよう写しを渡す。 */
+    /** What is passed to the UI. A copy, so that changes to months during loading do not mix into the displayed balances. */
     const snapshotOf = (accounts: Account[], today: string): Snapshot => ({
         accounts,
         months: new Map(months),
@@ -185,14 +185,14 @@ export function createLoader(
     const fetchAccounts = async (signal: AbortSignal): Promise<Account[]> =>
         parseAccounts(await getWithRetry(api, '/budget/accounts', signal));
 
-    /** 個人別家計簿モードか。共有モードでは scope を変えても結果が同じなので1回で済む。 */
+    /** Whether the budget is in personal mode. In shared mode every scope gives the same result, so one request is enough. */
     const fetchPersonal = async (signal: AbortSignal): Promise<boolean> => {
         try {
             const data = dataOf(await getWithRetry(api, '/preferences', signal));
             return !(isObject(data) && data['budget_mode'] === 'shared');
         } catch (error) {
             if (signal.aborted) throw error;
-            return true; // 分からなければ両方の scope を読む（遅いが取りこぼさない）
+            return true; // if unknown, read both scopes (slower, but misses nothing)
         }
     };
 
@@ -212,7 +212,7 @@ export function createLoader(
         return [...new Map(lists.flat().map((entry) => [entry.id, entry])).values()];
     };
 
-    /** 保存しておいた残高と、今の残高から逆算した残高が一致するか。 */
+    /** Whether the stored balances match those calculated backward from the current balances. */
     const anchorHolds = (accounts: Account[], today: string): boolean => {
         if (!anchor) return false;
         const { date, balances } = anchor;
@@ -241,7 +241,7 @@ export function createLoader(
         try {
             store?.setItem(CACHE_KEY, JSON.stringify(cache));
         } catch {
-            // 保存できなくても表示には影響しない（次回が速くならないだけ）
+            // Failing to save does not affect the display (the next load just will not be faster)
         }
     };
 
@@ -282,7 +282,7 @@ export function createLoader(
             await fetchMonths(
                 wanted.filter((month) => force || recent.includes(month) || isStale(month)),
             );
-            // 月を開くと yuvomi が定期取引を作ることがあるので、残高は取引の後に読み直す
+            // Opening a month may cause yuvomi to create recurring transactions, so reread the balances after the transactions
             accounts = await fetchAccounts(signal);
             if (!anchorHolds(accounts, today)) {
                 for (const month of [...months.keys()]) {
@@ -300,7 +300,7 @@ export function createLoader(
         },
 
         async fetchFresh(list, signal) {
-            const mode = await fetchPersonal(signal); // 保存されたモードは古いことがある
+            const mode = await fetchPersonal(signal); // the stored mode may be outdated
             const entries: Entry[] = [];
             await runPool(list, signal, async (month, active) => {
                 entries.push(...(await fetchEntries(month, mode, active)));

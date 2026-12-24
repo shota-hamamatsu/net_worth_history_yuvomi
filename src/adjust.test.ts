@@ -49,7 +49,7 @@ test('入力し直しは追加ではなく更新。元に戻せば削除', async
     await adjust(ledger, '2026-05-20', original + 1000);
     const again = await adjust(ledger, '2026-05-20', original + 3000);
     assert.equal(again.action, 'update');
-    assert.equal(again.category, null); // 符号が同じなら、利用者が直したカテゴリを残す
+    assert.equal(again.category, null); // keep the category the user corrected if the sign is the same
     assert.deepEqual(
         adjustments(ledger).map((row) => row.amount),
         [3000],

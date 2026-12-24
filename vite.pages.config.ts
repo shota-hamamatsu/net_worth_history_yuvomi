@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { mergeConfig } from 'vite';
 import devConfig from './vite.dev.config.ts';
 
-// プレビュー（dev/）を GitHub Pages 用の静的ファイルにする。/api.js のモックは dev の設定を使う。
+// Builds the preview (dev/) into static files for GitHub Pages. The /api.js mock comes from the dev config.
 export default mergeConfig(devConfig, {
     base: '/net_worth_history_yuvomi/',
     build: {

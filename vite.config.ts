@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
-// src/index.ts を1つのESモジュール modules/net-worth-history/index.js にまとめる。
-// module.json と style.css が同じフォルダにあるため、出力先は空にしない。
+// Bundles src/index.ts into a single ES module, modules/net-worth-history/index.js.
+// The output folder is not emptied, because module.json and style.css are in the same folder.
 export default defineConfig({
     publicDir: false,
     build: {
@@ -15,7 +15,7 @@ export default defineConfig({
             fileName: () => 'index.js',
         },
         rollupOptions: {
-            // yuvomi本体が提供するので同梱しない
+            // Provided by yuvomi itself, so not bundled
             external: ['/api.js', '/i18n.js'],
         },
     },

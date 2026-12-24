@@ -40,7 +40,7 @@ function show(name: string): void {
     ledger.latency ||= 80;
     useLedger(ledger);
     Object.assign(window, { ledger });
-    // 利用者IDをシナリオ名にして、キャッシュが混ざらないようにする
+    // Use the scenario name as the user ID so that caches do not mix
     render(app, { signal: controller.signal, user: { id: name } });
 }
 

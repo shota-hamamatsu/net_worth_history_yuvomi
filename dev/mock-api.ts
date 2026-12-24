@@ -1,4 +1,4 @@
-// yuvomi の /api.js の代わり。main.ts が選んだ模擬データにつなぐ。
+// Stands in for yuvomi's /api.js. Connects to the mock data chosen by main.ts.
 import type { Ledger } from './ledger.ts';
 
 let ledger: Ledger;

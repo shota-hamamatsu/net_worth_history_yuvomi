@@ -1,4 +1,4 @@
-// 「残高を記録」ダイアログ。入力 → 差額の確認 → 登録 の順に進む。
+// The "Record balance" dialog. Goes through input → checking the difference → saving.
 import type { Api } from '/api.js';
 import {
     type Plan,
@@ -25,7 +25,7 @@ interface Options {
 }
 
 function newKey(): string {
-    // randomUUID は https でしか使えないため getRandomValues で作る
+    // randomUUID is only available over https, so build it with getRandomValues
     const bytes = crypto.getRandomValues(new Uint8Array(16));
     return `nwh-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
@@ -168,13 +168,13 @@ export function openAdjustDialog(options: Options): void {
         try {
             const plan = await preparePlan(api, loader, request, language(), active);
             active.throwIfAborted();
-            if (pending !== current) return; // 確認中に「戻る」が押された
+            if (pending !== current) return; // "Back" was pressed during the check
             if (!current) {
                 showReview(request, plan);
                 setMessage('');
                 return;
             }
-            // 確認中に家族が取引を追加していたら、古い差額のまま登録しない
+            // If a family member added a transaction during the check, do not save the outdated difference
             if (!samePlan(plan, current.plan)) {
                 showReview(request, plan);
                 setMessage(tr('dialog.changed'), true);
