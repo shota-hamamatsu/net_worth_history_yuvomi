@@ -1,961 +1,1157 @@
-import { api } from '/api.js';
-import { esc } from '/utils/html.js';
-
-const YEN = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY', maximumFractionDigits: 0 });
-const NUMBER = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 0 });
-// v2 intentionally resets series choices: all individual accounts are checked by default.
-const SERIES_STORAGE_KEY = 'yuvomi-net-worth-history.visible-series.v2';
-const MONTH_CACHE_KEY = 'yuvomi-net-worth-history.month-cache.v1';
-const ADJUSTMENT_ENTRY_TITLE = '資産推移モジュールによる残高調整';
-const PAST_MONTH_CACHE_TTL = 24 * 60 * 60 * 1000;
-const CURRENT_MONTH_CACHE_TTL = 2 * 60 * 1000;
-const REQUEST_GAP_MS = 500;
-
-function localDateKey(date = new Date()) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+import { api } from "/api.js";
+// src/dom.ts
+function el(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text !== void 0) node.textContent = text;
+	return node;
 }
-function shiftMonth(key, delta) {
-  const [year, month] = key.split('-').map(Number);
-  const date = new Date(year, month - 1 + delta, 1);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+function svg(tag, attributes, text) {
+	const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+	for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+	if (text !== void 0) node.textContent = text;
+	return node;
 }
-function monthsBetween(start, end) {
-  const result = [];
-  let current = start;
-  while (current <= end) {
-    result.push(current);
-    current = shiftMonth(current, 1);
-  }
-  return result;
+function button(text, className) {
+	const node = el("button", className, text);
+	node.type = "button";
+	return node;
 }
-function monthEnd(key) {
-  const [year, month] = key.split('-').map(Number);
-  return `${key}-${String(new Date(year, month, 0).getDate()).padStart(2, '0')}`;
+var YEN = new Intl.NumberFormat("ja-JP", {
+	style: "currency",
+	currency: "JPY",
+	maximumFractionDigits: 0
+});
+var MAN = new Intl.NumberFormat("ja-JP", { maximumFractionDigits: 1 });
+function yen(value) {
+	return YEN.format(Math.round(value) || 0);
 }
-function formatMonth(key) {
-  const [year, month] = key.split('-').map(Number);
-  return `${year}年${month}月`;
+function signedYen(value) {
+	const rounded = Math.round(value);
+	return rounded > 0 ? `+${YEN.format(rounded)}` : yen(rounded);
 }
-function formatDate(key) {
-  const [year, month, day] = key.split('-').map(Number);
-  return `${year}年${month}月${day}日`;
+function axisLabel(value) {
+	if (Math.abs(value) < 1e4) return `${MAN.format(value)}円`;
+	if (Math.abs(value) >= 1e8) return `${MAN.format(value / 1e8)}億円`;
+	return `${MAN.format(value / 1e4)}万円`;
 }
-function shiftDate(key, delta) {
-  const [year, month, day] = key.split('-').map(Number);
-  const date = new Date(year, month - 1, day + delta);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+function trend(value) {
+	const rounded = Math.round(value);
+	return rounded > 0 ? "nwh-up" : rounded < 0 ? "nwh-down" : "";
 }
-function datesBetween(start, end) {
-  const dates = [];
-  let current = start;
-  while (current <= end) {
-    dates.push(current);
-    current = shiftDate(current, 1);
-  }
-  return dates;
+function monthLabel(date) {
+	return `${Number(date.slice(0, 4))}年${Number(date.slice(5, 7))}月`;
 }
-function formatCompactYen(value) {
-  if (Math.abs(value) < 0.5) return '0円';
-  return `${NUMBER.format(Math.round(value / 10000))}万円`;
+function dateLabel(date) {
+	return `${monthLabel(date)}${Number(date.slice(8, 10))}日`;
 }
-function formatSignedYen(value) {
-  if (value > 0) return `+${YEN.format(value)}`;
-  if (value < 0) return `-${YEN.format(Math.abs(value))}`;
-  return YEN.format(0);
+// src/logic.ts
+var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+var pad = (value) => String(value).padStart(2, "0");
+var cents = (value) => Math.round(value * 100) / 100;
+function dateKey(date) {
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
-
-// Read per-series visibility. New accounts default to visible, while any explicit
-// user choices are preserved in localStorage. This helper must remain available
-// before the initial render/load path calls it.
-function readSeriesSelection(accounts) {
-  let stored = {};
-  try {
-    const raw = localStorage.getItem(SERIES_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed;
-  } catch { /* local storage may be blocked or contain invalid data */ }
-  const storedAccounts = stored.accounts && typeof stored.accounts === 'object' && !Array.isArray(stored.accounts)
-    ? stored.accounts : {};
-  const accountSelection = {};
-  for (const account of accounts) {
-    const id = String(account.id);
-    accountSelection[id] = typeof storedAccounts[id] === 'boolean' ? storedAccounts[id] : true;
-  }
-  return {
-    total: typeof stored.total === 'boolean' ? stored.total : true,
-    accounts: accountSelection,
-  };
+function todayKey(now = /* @__PURE__ */ new Date()) {
+	return dateKey(now);
 }
-
-function safeSeriesStorageWrite(value) {
-  try { localStorage.setItem(SERIES_STORAGE_KEY, JSON.stringify(value)); }
-  catch { /* local storage may be blocked or full */ }
+var monthOf = (date) => date.slice(0, 7);
+function parts(key) {
+	const [year = 0, month = 1, day = 1] = key.split("-").map(Number);
+	return [
+		year,
+		month,
+		day
+	];
 }
-// Yuvomi's account current_balance is starting_balance plus all booked entries
-// through today. Subtracting movements strictly after the entered date gives
-// the ledger balance as of that date, using the same rows already loaded for the graph.
-function sumAccountMovementsAfter(rowsByMonth, accountId, date, today) {
-  let total = 0;
-  for (const rows of rowsByMonth.values()) {
-    for (const entry of rows) {
-      if (entry?.is_pending === true || Number(entry?.is_pending) === 1) continue;
-      if (String(entry?.account_id) !== String(accountId)) continue;
-      if (typeof entry?.date !== 'string' || entry.date <= date || entry.date > today) continue;
-      const amount = Number(entry.amount);
-      if (Number.isFinite(amount)) total += amount;
-    }
-  }
-  return total;
+function shiftMonth(month, delta) {
+	const [year, m] = parts(month);
+	return dateKey(new Date(year, m - 1 + delta, 1)).slice(0, 7);
 }
-function makeHistory(accounts, rowsByMonth, months, today) {
-  const currentMonth = today.slice(0, 7);
-  const activeAccounts = accounts.filter((account) => !account.archived);
-  const activeIds = new Set(activeAccounts.map((account) => Number(account.id)));
-  const monthChanges = new Map();
-  let earliestBudgetMonth = null;
-  let earliestAccountMonth = null;
-
-  for (const [month, rows] of rowsByMonth.entries()) {
-    const byAccount = new Map();
-    for (const entry of rows) {
-      if (entry?.is_pending === true || Number(entry?.is_pending) === 1) continue;
-      if (typeof entry?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || entry.date > today) continue;
-      const entryMonth = entry.date.slice(0, 7);
-      if (!earliestBudgetMonth || entryMonth < earliestBudgetMonth) earliestBudgetMonth = entryMonth;
-      const accountId = Number(entry.account_id);
-      const amount = Number(entry.amount);
-      if (!Number.isFinite(accountId) || !activeIds.has(accountId) || !Number.isFinite(amount)) continue;
-      if (!earliestAccountMonth || entryMonth < earliestAccountMonth) earliestAccountMonth = entryMonth;
-      byAccount.set(accountId, (byAccount.get(accountId) || 0) + amount);
-    }
-    monthChanges.set(month, byAccount);
-  }
-
-  const futureByAccount = new Map();
-  const points = [];
-  for (let i = months.length - 1; i >= 0; i -= 1) {
-    const month = months[i];
-    const balances = new Map();
-    for (const account of activeAccounts) {
-      const id = Number(account.id);
-      if (month === currentMonth) {
-        balances.set(id, Number(account.current_balance || 0));
-      } else {
-        // Reverse the account-linked transactions after this month from the current balance.
-        // created_at is deliberately not used as a cut-off: the account may have been added
-        // later while its transaction history contains earlier dates.
-        balances.set(id, Number(account.current_balance || 0) - Number(futureByAccount.get(id) || 0));
-      }
-    }
-    const total = [...balances.values()].reduce((sum, value) => sum + value, 0);
-    const accountBalances = Object.fromEntries(activeAccounts.map((account) => [String(account.id), Math.round(balances.get(Number(account.id)) || 0)]));
-    points[i] = { month, total: Math.round(total), accountBalances };
-
-    const changes = monthChanges.get(month) || new Map();
-    for (const [accountId, amount] of changes.entries()) {
-      futureByAccount.set(accountId, (futureByAccount.get(accountId) || 0) + amount);
-    }
-  }
-  return { points, earliestBudgetMonth, earliestAccountMonth };
+function shiftDate(date, delta) {
+	const [year, month, day] = parts(date);
+	return dateKey(new Date(year, month - 1, day + delta));
 }
-
-// Daily points for the one-month view are reconstructed from current balances
-// and account-linked daily transactions. No extra API requests are needed.
-function makeDailyHistory(accounts, rowsByMonth, dates, today) {
-  const activeAccounts = accounts.filter((account) => !account.archived);
-  const activeIds = new Set(activeAccounts.map((account) => Number(account.id)));
-  const transactionsByAccount = new Map();
-
-  for (const rows of rowsByMonth.values()) {
-    for (const entry of rows) {
-      if (entry?.is_pending === true || Number(entry?.is_pending) === 1) continue;
-      if (typeof entry?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || entry.date > today) continue;
-      const accountId = Number(entry.account_id);
-      const amount = Number(entry.amount);
-      if (!Number.isFinite(accountId) || !activeIds.has(accountId) || !Number.isFinite(amount)) continue;
-      if (!transactionsByAccount.has(String(accountId))) transactionsByAccount.set(String(accountId), []);
-      transactionsByAccount.get(String(accountId)).push({ date: entry.date, amount });
-    }
-  }
-  for (const entries of transactionsByAccount.values()) entries.sort((a, b) => a.date.localeCompare(b.date));
-
-  const sumMovements = (accountId, afterDate, throughDate) => {
-    return (transactionsByAccount.get(String(accountId)) || [])
-      .filter((entry) => entry.date > afterDate && entry.date <= throughDate)
-      .reduce((sum, entry) => sum + entry.amount, 0);
-  };
-
-  return dates.map((date) => {
-    const accountBalances = {};
-    for (const account of activeAccounts) {
-      const id = String(account.id);
-      const balance = Number(account.current_balance || 0) - sumMovements(id, date, today);
-      accountBalances[id] = Math.round(balance);
-    }
-    const total = Object.values(accountBalances).reduce((sum, value) => sum + value, 0);
-    return { date, month: date.slice(0, 7), total: Math.round(total), accountBalances, daily: true };
-  });
+function monthEnd(month) {
+	const [year, m] = parts(month);
+	return dateKey(new Date(year, m, 0));
 }
-
-function chartSection(title, svg) {
-  return `<section class="nwh-chart-section">
-    <div class="nwh-chart-heading"><h3>${esc(title)}</h3></div>
-    <div class="nwh-svg-host"><div class="nwh-tooltip" role="status" aria-live="polite" hidden></div>${svg}</div>
-  </section>`;
+/** current から過去へ count か月分（新しい順）。 */
+function recentMonths(current, count) {
+	return Array.from({ length: count }, (_, i) => shiftMonth(current, -i));
 }
-function getSeriesValue(point, series) {
-  if (series.type === 'account') return Number(point?.accountBalances?.[series.accountId] || 0);
-  return Number(point?.[series.key] || 0);
+function isValidDate(date) {
+	return DATE_RE.test(date) && shiftDate(date, 0) === date;
 }
-function selectedSeriesFor(accounts, selection) {
-  const series = [];
-  if (selection.total) series.push({ key: 'total', type: 'summary', label: '世帯総資産', className: 'nwh-total-line' });
-  for (const [accountIndex, account] of accounts.entries()) {
-    const id = String(account.id);
-    if (!selection.accounts[id]) continue;
-    const colorClass = `nwh-account-color-${accountIndex % 8}`;
-    series.push({ key: `account:${id}`, type: 'account', accountId: id, label: account.name || `口座 ${id}`, className: colorClass });
-  }
-  return series;
+/** 取引を1日・1口座ごとの増減にまとめる。未確定の取引は残高に入らないので除く。 */
+function aggregate(entries) {
+	const sums = /* @__PURE__ */ new Map();
+	let hasUnlinked = false;
+	for (const entry of entries) {
+		if (entry.is_pending) continue;
+		if (entry.account_id === null) {
+			hasUnlinked = true;
+			continue;
+		}
+		const key = `${entry.date}/${entry.account_id}`;
+		const row = sums.get(key);
+		if (row) row[2] = cents(row[2] + entry.amount);
+		else sums.set(key, [
+			entry.date,
+			entry.account_id,
+			entry.amount
+		]);
+	}
+	return {
+		rows: [...sums.values()],
+		hasUnlinked
+	};
 }
-function buildLineChart(points, series, daily = false) {
-  if (!points.length) return '<p class="nwh-empty">表示できる履歴がありません。</p>';
-  if (!series.length) return '<p class="nwh-empty">「グラフに表示する項目」を開いて表示したい項目を選択してください。</p>';
-  const height = 390;
-  // Keep a usable point spacing on long time ranges; the SVG host can scroll horizontally.
-  const width = points.length > 36 ? Math.max(1000, points.length * 28 + 130) : 1000;
-  const svgWidthStyle = points.length > 36 ? ` style="width:${width}px;max-width:none"` : '';
-  const pad = { left: 102, right: 28, top: 28, bottom: 62 };
-  const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
-  const values = points.flatMap((point) => series.map((s) => getSeriesValue(point, s)));
-  const peak = Math.max(0, ...values);
-  // Use clear, rounded y-axis ticks in million-yen units (multiples of 1/2/5 × 10^n).
-  // Aim for around five intervals while keeping the lower bound fixed at zero.
-  const rawStep = Math.max(1000000, peak / 5);
-  const stepBase = 10 ** Math.floor(Math.log10(rawStep));
-  const stepMultiplier = [1, 2, 5, 10].find((candidate) => candidate * stepBase >= rawStep) || 10;
-  const tickStep = Math.max(1000000, stepMultiplier * stepBase);
-  const max = peak > 0 ? Math.max(tickStep, Math.ceil((peak * 1.08) / tickStep) * tickStep) : tickStep;
-  const xFor = (i) => pad.left + (points.length <= 1 ? plotW / 2 : i * plotW / (points.length - 1));
-  // The lower bound is explicitly fixed at zero, independent of the data range.
-  const yFor = (value) => pad.top + (1 - Math.max(0, value) / max) * plotH;
-  const ticks = [];
-  for (let value = max; value >= 0; value -= tickStep) ticks.push(value);
-  const grid = ticks.map((value) => {
-    const y = yFor(value);
-    const label = value === 0 ? '0円' : formatCompactYen(value);
-    return `<line class="${value === 0 ? 'nwh-zero-grid' : 'nwh-grid'}" x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" />
-      <text class="nwh-axis" x="${pad.left - 12}" y="${y + 5}" text-anchor="end">${esc(label)}</text>`;
-  }).join('');
-  const labelEvery = daily
-    ? (points.length <= 10 ? 1 : points.length <= 20 ? 2 : 5)
-    : (points.length <= 12 ? 1 : points.length <= 36 ? 3 : 6);
-  const labels = points.map((point, i) => {
-    if (i !== 0 && i !== points.length - 1 && i % labelEvery !== 0) return '';
-    const label = daily ? point.date.slice(5).replace('-', '/') : point.month.slice(2).replace('-', '/');
-    return `<text class="nwh-axis nwh-xaxis" x="${xFor(i)}" y="${height - 23}" text-anchor="middle">${esc(label)}</text>`;
-  }).join('');
-  const paths = series.map((s) => {
-    const d = points.map((point, i) => `${i === 0 ? 'M' : 'L'} ${xFor(i).toFixed(2)} ${yFor(getSeriesValue(point, s)).toFixed(2)}`).join(' ');
-    const dots = points.map((point, i) => {
-      const value = getSeriesValue(point, s);
-      const tip = `${daily ? formatDate(point.date) : formatMonth(point.month)}\n${s.label}: ${YEN.format(value)}`;
-      return `<circle class="nwh-dot ${s.className}" cx="${xFor(i)}" cy="${yFor(value)}" r="9" tabindex="0" focusable="true" data-tooltip="${esc(tip)}" aria-label="${esc(tip.replace('\n', '、'))}"><title>${esc(tip.replace('\n', ' — '))}</title></circle>`;
-    }).join('');
-    return `<path class="nwh-line ${s.className}" d="${d}" />${dots}`;
-  }).join('');
-  const legend = series.map((s) => `<span class="nwh-legend-item"><i class="nwh-legend-line ${s.className}"></i>${esc(s.label)}</span>`).join('');
-  const svg = `<svg class="nwh-svg"${svgWidthStyle} viewBox="0 0 ${width} ${height}" role="img" aria-label="資産推移。縦軸は0円からです。">${grid}${paths}${labels}</svg>`;
-  return `${chartSection('資産推移', svg)}<div class="nwh-legend">${legend}</div>`;
+/** 今月から途切れずに読み込めている月数。 */
+function loadedMonths(months, today) {
+	let count = 0;
+	while (months.has(shiftMonth(monthOf(today), -count))) count += 1;
+	return count;
 }
-function buildDeltaChart(points, fullPointsByKey, series, daily = false) {
-  if (!points.length) return '';
-  if (!series.length) return `<p class="nwh-empty">${daily ? '前日比' : '前月比'}を表示する項目を選択してください。</p>`;
-  const deltas = points.map((point) => {
-    const previousKey = daily ? shiftDate(point.date, -1) : shiftMonth(point.month, -1);
-    const previous = fullPointsByKey.get(previousKey);
-    const values = {};
-    for (const s of series) values[s.key] = previous ? getSeriesValue(point, s) - getSeriesValue(previous, s) : null;
-    return { month: point.month, date: point.date, values };
-  });
-  const allDeltas = deltas.flatMap((point) => series.map((s) => point.values[s.key])).filter((n) => n !== null);
-  if (!allDeltas.length) return `<p class="nwh-empty">${daily ? '前日' : '前月'}と比較できる${daily ? '日' : '月'}がありません。</p>`;
-  const peak = Math.max(0, ...allDeltas.map((n) => Math.abs(n)));
-  // Use readable, symmetric major ticks in increments of at least 1,000,000 yen.
-  // The nice step is selected from 1/2/5 × powers of ten (e.g. 100, 200, 500万円).
-  const rawStep = Math.max(1000000, (peak * 1.08) / 2);
-  const tickBase = 10 ** Math.floor(Math.log10(rawStep));
-  const tickMultiplier = [1, 2, 5, 10].find((candidate) => candidate * tickBase >= rawStep) || 10;
-  const tickStep = Math.max(1000000, tickMultiplier * tickBase);
-  const max = tickStep * 2;
-  const height = 330;
-  // Reserve about 28 SVG units per month for long ranges; this makes monthly bars readable.
-  const width = deltas.length > 36 ? Math.max(1000, deltas.length * 28 + 130) : 1000;
-  const svgWidthStyle = deltas.length > 36 ? ` style="width:${width}px;max-width:none"` : '';
-  const pad = { left: 102, right: 28, top: 22, bottom: 58 };
-  const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
-  const barGroupW = plotW / Math.max(1, deltas.length);
-  const xFor = (i) => pad.left + i * barGroupW;
-  const yFor = (value) => pad.top + ((max - value) / (2 * max)) * plotH;
-  const zeroY = yFor(0);
-  const ticks = [max, tickStep, 0, -tickStep, -max];
-  const grid = ticks.map((value) => {
-    const y = yFor(value);
-    return `<line class="${value === 0 ? 'nwh-zero-grid' : 'nwh-grid'}" x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" />
-      <text class="nwh-axis" x="${pad.left - 12}" y="${y + 5}" text-anchor="end">${esc(value === 0 ? '0円' : formatSignedCompactYen(value))}</text>`;
-  }).join('');
-  // Adapt bar thickness to the selected range: wider for short ranges, narrower
-  // for long ranges. Leave room for multiple selected series within each month.
-  const monthBarWidth = Math.min(52, Math.max(3, barGroupW * 0.94));
-  const gap = series.length > 1 ? Math.min(2.5, (monthBarWidth * 0.07) / (series.length - 1)) : 0;
-  const barW = Math.max(0.65, (monthBarWidth - Math.max(0, series.length - 1) * gap) / Math.max(1, series.length));
-  const bars = deltas.map((point, i) => series.map((s, seriesIndex) => {
-    const value = point.values[s.key];
-    if (value === null) return '';
-    const totalBarsW = series.length * barW + Math.max(0, series.length - 1) * gap;
-    const x = xFor(i) + (barGroupW - totalBarsW) / 2 + seriesIndex * (barW + gap);
-    const y = value >= 0 ? yFor(value) : zeroY;
-    const h = Math.max(1, Math.abs(yFor(value) - zeroY));
-    const tip = `${daily ? formatDate(point.date) : formatMonth(point.month)}\n${s.label} ${daily ? '前日比' : '前月比'}: ${formatSignedYen(value)}`;
-    return `<rect class="nwh-bar ${value > 0 ? 'nwh-positive' : value < 0 ? 'nwh-negative' : 'nwh-neutral'}" x="${x}" y="${y}" width="${barW}" height="${h}" rx="1" tabindex="0" focusable="true" data-tooltip="${esc(tip)}" aria-label="${esc(tip.replace('\n', '、'))}"><title>${esc(tip.replace('\n', ' — '))}</title></rect>`;
-  }).join('')).join('');
-  const labelEvery = daily
-    ? (deltas.length <= 10 ? 1 : deltas.length <= 20 ? 2 : 5)
-    : (deltas.length <= 12 ? 1 : deltas.length <= 36 ? 3 : 6);
-  const labels = deltas.map((point, i) => {
-    if (i !== 0 && i !== deltas.length - 1 && i % labelEvery !== 0) return '';
-    const label = daily ? point.date.slice(5).replace('-', '/') : point.month.slice(2).replace('-', '/');
-    return `<text class="nwh-axis nwh-xaxis" x="${xFor(i) + barGroupW / 2}" y="${height - 21}" text-anchor="middle">${esc(label)}</text>`;
-  }).join('');
-  const chartTitle = daily ? '前日比の増減' : '前月比の増減';
-  const svg = `<svg class="nwh-svg"${svgWidthStyle} viewBox="0 0 ${width} ${height}" role="img" aria-label="${daily ? '前日' : '前月'}からの資産増減。増加は緑、減少は赤です。">${grid}${bars}${labels}</svg>`;
-  return `${chartSection(chartTitle, svg)}<div class="nwh-legend nwh-legend-delta"><span class="nwh-legend-item"><i class="nwh-legend-box nwh-positive"></i>増加</span><span class="nwh-legend-item"><i class="nwh-legend-box nwh-negative"></i>減少</span></div>`;
+/**
+* 今日の残高から取引をさかのぼって引き、各日の終わりの残高を求める。
+* dates は昇順。最も古い日付より後の月がすべて months にあること。
+*/
+function balancesAt(snapshot, dates) {
+	const oldest = dates[0];
+	if (oldest === void 0) return [];
+	const { accounts, months, today } = snapshot;
+	const rows = [];
+	for (const [month, data] of months) {
+		if (monthEnd(month) <= oldest) continue;
+		for (const row of data.rows) if (row[0] <= today) rows.push(row);
+	}
+	rows.sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
+	const running = new Map(accounts.map((account) => [account.id, account.balance]));
+	const points = [];
+	let next = 0;
+	for (let i = dates.length - 1; i >= 0; i -= 1) {
+		const date = dates[i];
+		for (let row = rows[next]; row && row[0] > date; row = rows[next]) {
+			const balance = running.get(row[1]);
+			if (balance !== void 0) running.set(row[1], cents(balance - row[2]));
+			next += 1;
+		}
+		const total = [...running.values()].reduce((sum, value) => sum + value, 0);
+		points.push({
+			date,
+			balances: new Map(running),
+			total: cents(total)
+		});
+	}
+	return points.reverse();
 }
-
-function formatSignedCompactYen(value) {
-  const abs = formatCompactYen(Math.abs(value));
-  if (value > 0) return `+${abs}`;
-  if (value < 0) return `−${abs}`;
-  return '0円';
+/** 表示期間（月数。1は今月を日ごと）のグラフと表に使うデータ。 */
+function buildView(snapshot, range) {
+	const { months, today } = snapshot;
+	const current = monthOf(today);
+	const count = Math.min(range, loadedMonths(months, today));
+	if (count < 1) return null;
+	let firstEntryMonth = null;
+	let firstLinkedMonth = null;
+	const ids = new Set(snapshot.accounts.map((account) => account.id));
+	for (const month of recentMonths(current, count)) {
+		const data = months.get(month);
+		const linked = data?.rows.some((row) => ids.has(row[1]) && row[0] <= today) ?? false;
+		if (linked) firstLinkedMonth = month;
+		if (linked || data?.hasUnlinked) firstEntryMonth = month;
+	}
+	const daily = range === 1;
+	const dates = [];
+	if (daily) for (let date = `${current}-01`; date <= today; date = shiftDate(date, 1)) dates.push(date);
+	else {
+		const start = shiftMonth(current, 1 - count);
+		const first = firstEntryMonth && firstEntryMonth > start ? firstEntryMonth : start;
+		for (let month = first; month < current; month = shiftMonth(month, 1)) dates.push(monthEnd(month));
+		dates.push(today);
+	}
+	const [previous, ...points] = balancesAt(snapshot, [shiftDate(`${monthOf(dates[0])}-01`, -1), ...dates]);
+	if (!previous) return null;
+	return {
+		daily,
+		points,
+		previous,
+		firstEntryMonth,
+		firstLinkedMonth
+	};
 }
-
-function abortableDelay(ms, signal) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('The operation was aborted', 'AbortError'));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      reject(new DOMException('The operation was aborted', 'AbortError'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+/** グラフの線1本。id が null なら合計。 */
+function valueOf(point, id) {
+	return id === null ? point.total : point.balances.get(id) ?? 0;
 }
-
-function isRateLimitError(error) {
-  const status = Number(error?.status || error?.response?.status || error?.response?.data?.status || 0);
-  const message = String(error?.message || error?.response?.data?.error || error?.response?.data?.message || '');
-  return status === 429 || /too many requests|rate.?limit|リクエストが多すぎ/i.test(message);
+/** 0を必ず含む、1・2・5×10^n 刻みの目盛り（昇順）。 */
+function niceTicks(values, intervals) {
+	const max = Math.max(0, ...values);
+	const min = Math.min(0, ...values);
+	const raw = Math.max((max - min) / intervals, 1);
+	const base = 10 ** Math.floor(Math.log10(raw));
+	const step = ([
+		1,
+		2,
+		5,
+		10
+	].find((m) => m * base >= raw) ?? 10) * base;
+	const first = Math.floor(min / step);
+	const last = Math.max(Math.ceil(max / step), first + 1);
+	return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step);
 }
-
-async function getWithBackoff(path, signal) {
-  const backoffMs = [1500, 3500, 7000];
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await api.get(path, { signal });
-    } catch (error) {
-      if (signal?.aborted || !isRateLimitError(error) || attempt >= backoffMs.length) throw error;
-      await abortableDelay(backoffMs[attempt], signal);
-    }
-  }
+/** 「1,250,000」「１２５００００円」「-5000」を整数にする。読めなければ null。 */
+function parseYen(text) {
+	const normalized = text.normalize("NFKC").replace(/[−‐ー]/g, "-").replace(/[,\s円¥\\]/g, "");
+	if (!/^[+-]?\d{1,13}$/.test(normalized)) return null;
+	return Number(normalized) || 0;
 }
-
-function readMonthCache() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(MONTH_CACHE_KEY) || '{}');
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch { return {}; }
+// src/chart.ts
+var LINE_HEIGHT = 240;
+var BAR_HEIGHT = 110;
+var TOP = 12;
+var HEIGHT = 428;
+var MIN_LABEL_WIDTH = 46;
+/**
+* 目盛りと、縦軸の下端。わずかなマイナス（カード払いなど）のために目盛り1つ分の余白を
+* 空けないよう、下端は目盛りではなく実際の最小値に合わせる。
+*/
+function axis(values, intervals) {
+	const ticks = niceTicks(values, intervals);
+	const lowest = Math.min(0, ...values);
+	if (lowest === 0) return [ticks, 0];
+	const min = Math.max(ticks[0] ?? 0, lowest - ((ticks.at(-1) ?? 0) - lowest) * .04);
+	return [ticks.filter((tick) => tick >= min), min];
 }
-function writeMonthCache(cache) {
-  try { localStorage.setItem(MONTH_CACHE_KEY, JSON.stringify(cache)); } catch { /* storage may be full or unavailable */ }
+/** host にグラフを描く。幅が変わったら描き直すのは呼び出し側の役目。 */
+function drawChart(host, view, series) {
+	const { points, previous, daily } = view;
+	const width = Math.max(host.clientWidth, 280);
+	const values = points.flatMap((point) => series.map(({ id }) => valueOf(point, id)));
+	const deltas = points.map((point, i) => point.total - (points[i - 1] ?? previous).total);
+	const [lineTicks, lineMin] = axis(values, 5);
+	const [barTicks, barMin] = axis(deltas, 3);
+	const labels = [...lineTicks, ...barTicks].map(axisLabel);
+	const left = Math.max(...labels.map((label) => label.length)) * 8 + 14;
+	const band = (width - left - 12) / points.length;
+	const x = (i) => left + band * (i + .5);
+	const scale = (ticks, min, top, height) => {
+		const max = ticks.at(-1) ?? 1;
+		return (value) => top + (max - value) / (max - min) * height;
+	};
+	const lineY = scale(lineTicks, lineMin, TOP, LINE_HEIGHT);
+	const barY = scale(barTicks, barMin, 292, BAR_HEIGHT);
+	const chart = svg("svg", {
+		class: "nwh-svg",
+		width,
+		height: HEIGHT,
+		viewBox: `0 0 ${width} ${HEIGHT}`,
+		role: "img",
+		tabindex: 0,
+		"aria-label": `資産推移と${daily ? "前日比" : "前月比"}のグラフ。左右の矢印キーで各時点の値を表示します。`
+	});
+	const grid = (ticks, y) => {
+		for (const tick of ticks) chart.append(svg("line", {
+			class: tick === 0 ? "nwh-zero" : "nwh-grid",
+			x1: left,
+			x2: width - 12,
+			y1: y(tick),
+			y2: y(tick)
+		}), svg("text", {
+			class: "nwh-axis",
+			x: left - 8,
+			y: y(tick) + 4,
+			"text-anchor": "end"
+		}, axisLabel(tick)));
+	};
+	grid(lineTicks, lineY);
+	grid(barTicks, barY);
+	chart.append(svg("text", {
+		class: "nwh-axis nwh-axis--title",
+		x: left,
+		y: 278
+	}, `世帯総資産の${daily ? "前日比" : "前月比"}`));
+	const every = Math.max(1, Math.ceil(MIN_LABEL_WIDTH / band));
+	points.forEach(({ date }, i) => {
+		if ((points.length - 1 - i) % every !== 0) return;
+		const text = daily ? `${Number(date.slice(5, 7))}/${Number(date.slice(8))}` : `${date.slice(2, 4)}/${Number(date.slice(5, 7))}`;
+		chart.append(svg("text", {
+			class: "nwh-axis",
+			x: x(i),
+			y: 422,
+			"text-anchor": "middle"
+		}, text));
+	});
+	const barWidth = Math.min(24, Math.max(1, band - 2));
+	deltas.forEach((delta, i) => {
+		if (Math.round(delta) === 0) return;
+		const height = Math.max(1, Math.abs(barY(delta) - barY(0)));
+		chart.append(svg("rect", {
+			class: `nwh-bar ${trend(delta)}`,
+			x: x(i) - barWidth / 2,
+			y: delta > 0 ? barY(0) - height : barY(0),
+			width: barWidth,
+			height,
+			rx: Math.min(2, barWidth / 2)
+		}));
+	});
+	const crosshair = svg("line", {
+		class: "nwh-crosshair",
+		y1: TOP,
+		y2: 402,
+		visibility: "hidden"
+	});
+	chart.append(crosshair);
+	const ordered = [...series].reverse();
+	const dots = ordered.map(({ id, className }) => {
+		const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${lineY(valueOf(p, id)).toFixed(1)}`).join("");
+		chart.append(svg("path", {
+			class: `nwh-line ${className}`,
+			d: path
+		}));
+		const dot = svg("circle", {
+			class: `nwh-dot ${className}`,
+			r: 4
+		});
+		chart.append(dot);
+		return dot;
+	});
+	const tooltip = el("div", "nwh-tooltip");
+	tooltip.hidden = true;
+	tooltip.setAttribute("role", "status");
+	const last = points.length - 1;
+	const placeDots = (i) => {
+		const point = points[i];
+		if (!point) return;
+		ordered.forEach(({ id }, n) => {
+			dots[n]?.setAttribute("cx", String(x(i)));
+			dots[n]?.setAttribute("cy", String(lineY(valueOf(point, id))));
+		});
+	};
+	let active = -1;
+	const show = (i) => {
+		const point = points[i];
+		if (!point || i === active) return;
+		active = i;
+		placeDots(i);
+		crosshair.setAttribute("x1", String(x(i)));
+		crosshair.setAttribute("x2", String(x(i)));
+		crosshair.setAttribute("visibility", "visible");
+		const before = points[i - 1] ?? previous;
+		tooltip.replaceChildren(el("strong", void 0, daily ? dateLabel(point.date) : monthLabel(point.date)));
+		for (const { id, name, className } of series) {
+			const value = valueOf(point, id);
+			const delta = value - valueOf(before, id);
+			const row = el("div", "nwh-tooltip__row");
+			row.append(el("i", `nwh-key ${className}`), el("span", "nwh-tooltip__name", name), el("span", "nwh-num", yen(value)), el("span", `nwh-num ${trend(delta)}`, signedYen(delta)));
+			tooltip.append(row);
+		}
+		tooltip.hidden = false;
+		const space = 14;
+		const right = x(i) + space;
+		const flipped = x(i) - space - tooltip.offsetWidth;
+		const start = right + tooltip.offsetWidth <= width ? right : Math.max(0, flipped);
+		tooltip.style.left = `${start}px`;
+	};
+	const hide = () => {
+		active = -1;
+		tooltip.hidden = true;
+		crosshair.setAttribute("visibility", "hidden");
+		placeDots(last);
+	};
+	placeDots(last);
+	const fromPointer = (event) => {
+		const offset = event.clientX - chart.getBoundingClientRect().left - left;
+		show(Math.min(last, Math.max(0, Math.floor(offset / band))));
+	};
+	chart.addEventListener("pointermove", fromPointer);
+	chart.addEventListener("pointerdown", fromPointer);
+	chart.addEventListener("pointerleave", (event) => {
+		if (event.pointerType === "mouse") hide();
+	});
+	chart.addEventListener("blur", hide);
+	chart.addEventListener("keydown", (event) => {
+		const from = active < 0 ? last : active;
+		const next = {
+			ArrowLeft: from - 1,
+			ArrowRight: from + 1,
+			Home: 0,
+			End: last
+		}[event.key];
+		if (event.key === "Escape") hide();
+		if (next === void 0) return;
+		event.preventDefault();
+		show(Math.min(last, Math.max(0, active < 0 ? last : next)));
+	});
+	host.replaceChildren(chart, tooltip);
 }
-function clearMonthCache() {
-  try { localStorage.removeItem(MONTH_CACHE_KEY); } catch { /* storage may be unavailable */ }
+// src/loader.ts
+var CACHE_KEY = "yuvomi-net-worth-history.cache.v2";
+var OLD_CACHE_KEY = "yuvomi-net-worth-history.month-cache.v1";
+var CONCURRENCY = 6;
+var RETRY_MS = [
+	2e3,
+	5e3,
+	1e4,
+	2e4
+];
+var MAX_AGE_MS = 6048e5;
+var FRESH_MONTHS = 2;
+var isObject = (value) => typeof value === "object" && value !== null;
+var flag = (value) => value === true || Number(value) === 1;
+var idOrNull = (value) => value === null || value === void 0 || value === "" ? null : Number(value);
+function dataOf(response) {
+	return isObject(response) ? response["data"] : void 0;
 }
-function slimEntry(entry) {
-  return {
-    id: entry?.id,
-    title: entry?.title,
-    date: entry?.date,
-    amount: entry?.amount,
-    category: entry?.category,
-    subcategory: entry?.subcategory,
-    visibility: entry?.visibility,
-    account_id: entry?.account_id,
-    is_pending: entry?.is_pending,
-    is_recurring: entry?.is_recurring,
-    recurrence_parent_id: entry?.recurrence_parent_id,
-    transfer_entry_id: entry?.transfer_entry_id,
-  };
+function parseAccounts(response) {
+	const data = dataOf(response);
+	const list = isObject(data) ? data["accounts"] : void 0;
+	if (!Array.isArray(list)) throw new Error("口座情報を読み取れませんでした。");
+	return list.filter(isObject).flatMap((item) => {
+		if (flag(item["archived"])) return [];
+		const id = Number(item["id"]);
+		const balance = Number(item["current_balance"]);
+		if (!Number.isFinite(id) || !Number.isFinite(balance)) throw new Error("口座の現在残高を読み取れませんでした。");
+		const currency = typeof item["currency"] === "string" ? item["currency"] : null;
+		return [{
+			id,
+			name: String(item["name"] || `口座 ${id}`),
+			balance,
+			currency
+		}];
+	});
 }
-
-async function fetchMonthEntries(month, currentMonth, signal, cache, forceRefresh = false) {
-  const cached = cache[month];
-  const ttl = month === currentMonth ? CURRENT_MONTH_CACHE_TTL : PAST_MONTH_CACHE_TTL;
-  if (!forceRefresh && cached && Array.isArray(cached.entries) && Date.now() - Number(cached.savedAt || 0) < ttl) {
-    return cached.entries;
-  }
-
-  // Serialize requests rather than issuing a burst of 8 requests. Keep a small gap
-  // between requests to avoid exhausting the Yuvomi server or a reverse-proxy limit.
-  const mineResponse = await getWithBackoff(`/budget?month=${encodeURIComponent(month)}&scope=mine`, signal);
-  await abortableDelay(REQUEST_GAP_MS, signal);
-  const householdResponse = await getWithBackoff(`/budget?month=${encodeURIComponent(month)}&scope=household`, signal);
-  const byId = new Map();
-  for (const response of [mineResponse, householdResponse]) {
-    const rows = Array.isArray(response?.data) ? response.data : [];
-    for (const entry of rows) {
-      if (entry?.id !== undefined && entry?.id !== null) byId.set(String(entry.id), slimEntry(entry));
-    }
-  }
-  cache[month] = { savedAt: Date.now(), entries: [...byId.values()] };
-  writeMonthCache(cache);
-  await abortableDelay(REQUEST_GAP_MS, signal);
-  return cache[month].entries;
+function parseEntries(response) {
+	const list = dataOf(response);
+	if (!Array.isArray(list)) throw new Error("取引を読み取れませんでした。");
+	return list.filter(isObject).flatMap((item) => {
+		const amount = Number(item["amount"]);
+		const date = item["date"];
+		if (typeof date !== "string" || !Number.isFinite(amount)) return [];
+		return [{
+			id: Number(item["id"]),
+			title: typeof item["title"] === "string" ? item["title"] : null,
+			date,
+			amount,
+			account_id: idOrNull(item["account_id"]),
+			is_pending: flag(item["is_pending"]),
+			is_recurring: flag(item["is_recurring"]),
+			recurrence_parent_id: idOrNull(item["recurrence_parent_id"]),
+			transfer_entry_id: idOrNull(item["transfer_entry_id"])
+		}];
+	});
 }
-
-function renderSeriesOptions(container, accounts, selection, onChange) {
-  const aggregateOptions = [
-    { key: 'total', label: '世帯総資産' },
-  ];
-  const aggregateMarkup = aggregateOptions.map((item) => `<label class="nwh-series-option"><input class="nwh-series-checkbox" type="checkbox" data-series-type="summary" data-series-key="${item.key}" ${selection[item.key] ? 'checked' : ''}><span>${esc(item.label)}</span></label>`).join('');
-  const accountMarkup = accounts.filter((account) => !account.archived).map((account) => {
-    const id = String(account.id);
-    return `<label class="nwh-series-option"><input class="nwh-series-checkbox" type="checkbox" data-series-type="account" data-account-id="${esc(id)}" ${selection.accounts[id] ? 'checked' : ''}><span>${esc(account.name || `口座 ${id}`)}<small>${esc(YEN.format(Number(account.current_balance || 0)))}</small></span></label>`;
-  }).join('');
-  container.replaceChildren();
-  container.insertAdjacentHTML('beforeend', `<div class="nwh-series-group"><strong>集計線</strong><div class="nwh-series-grid">${aggregateMarkup}</div></div><div class="nwh-series-group"><strong>個別口座</strong><div class="nwh-series-grid">${accountMarkup || '<p class="nwh-empty">表示できる口座がありません。</p>'}</div></div>`);
-  container.querySelectorAll('.nwh-series-checkbox').forEach((input) => {
-    input.addEventListener('change', () => {
-      if (input.dataset.seriesType === 'account') {
-        const id = input.dataset.accountId;
-        if (id) selection.accounts[id] = input.checked;
-      } else {
-        const key = input.dataset.seriesKey;
-        if (key === 'total') selection.total = input.checked;
-      }
-      safeSeriesStorageWrite(selection);
-      onChange();
-    });
-  });
+function wait(ms, signal) {
+	return new Promise((resolve, reject) => {
+		const stop = () => {
+			clearTimeout(timer);
+			reject(signal.reason);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", stop);
+			resolve();
+		}, ms);
+		if (signal.aborted) stop();
+		else signal.addEventListener("abort", stop, { once: true });
+	});
 }
-function attachTooltips(panel, signal) {
-  const tooltip = panel.querySelector('.nwh-tooltip');
-  if (!tooltip) return;
-  const targetFrom = (event) => event.target?.closest?.('[data-tooltip]');
-  let activeTarget = null;
-  const markTarget = (target) => {
-    if (activeTarget && activeTarget !== target) {
-      activeTarget.classList.remove('nwh-hovered');
-      if (activeTarget.tagName?.toLowerCase() === 'circle') activeTarget.setAttribute('r', '9');
-    }
-    activeTarget = target || null;
-    if (activeTarget) {
-      activeTarget.classList.add('nwh-hovered');
-      if (activeTarget.tagName?.toLowerCase() === 'circle') activeTarget.setAttribute('r', '13');
-    }
-  };
-  const position = (target, event) => {
-    const panelRect = panel.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    tooltip.hidden = false;
-    tooltip.textContent = target.dataset.tooltip || '';
-    const proposedX = event && Number.isFinite(event.clientX) ? event.clientX - panelRect.left + 12 : targetRect.left - panelRect.left + targetRect.width / 2 + 10;
-    const proposedY = event && Number.isFinite(event.clientY) ? event.clientY - panelRect.top - tooltip.offsetHeight - 12 : targetRect.top - panelRect.top - tooltip.offsetHeight - 8;
-    const maxX = Math.max(8, panel.clientWidth - tooltip.offsetWidth - 8);
-    tooltip.style.left = `${Math.max(8, Math.min(proposedX, maxX))}px`;
-    tooltip.style.top = `${Math.max(8, proposedY)}px`;
-  };
-  panel.addEventListener('pointerover', (event) => {
-    const target = targetFrom(event);
-    if (target) { markTarget(target); position(target, event); }
-  }, { signal });
-  panel.addEventListener('pointermove', (event) => {
-    const target = targetFrom(event);
-    if (target) position(target, event);
-  }, { signal });
-  panel.addEventListener('pointerout', (event) => {
-    const from = targetFrom(event);
-    const to = event.relatedTarget?.closest?.('[data-tooltip]');
-    if (from && from !== to) {
-      if (activeTarget === from) markTarget(null);
-      if (to) { markTarget(to); position(to, event); }
-      else tooltip.hidden = true;
-    }
-  }, { signal });
-  panel.addEventListener('focusin', (event) => {
-    const target = targetFrom(event);
-    if (target) { markTarget(target); position(target, null); }
-  }, { signal });
-  panel.addEventListener('focusout', (event) => {
-    const target = targetFrom(event);
-    if (target) { markTarget(null); tooltip.hidden = true; }
-  }, { signal });
+/** 429（アクセス過多）のときだけ、間隔を空けて再試行する。 */
+async function getWithRetry(api, path, signal) {
+	for (let attempt = 0;; attempt += 1) {
+		signal.throwIfAborted();
+		try {
+			return await api.get(path, { signal });
+		} catch (error) {
+			const delay = RETRY_MS[attempt];
+			const status = isObject(error) ? Number(error["status"]) : 0;
+			if (signal.aborted || status !== 429 || delay === void 0) throw error;
+			const retryAfter = isObject(error) ? Number(error["retryAfter"]) * 1e3 : 0;
+			await wait(Math.min(Math.max(delay, retryAfter || 0), 6e4), signal);
+		}
+	}
 }
-export async function render(container, context) {
-  const signal = context?.signal;
-  container.replaceChildren();
-  container.insertAdjacentHTML('beforeend', `
-    <div class="page-toolbar page-toolbar--narrow"><h1 class="page-toolbar__title">資産推移</h1></div>
-    <div class="app-page__body"><section class="page-section page-measure">
-      <div class="nwh-module">
-        <div class="nwh-toolbar">
-          <label class="nwh-range-label" for="nwh-range">表示期間</label>
-          <select id="nwh-range" class="nwh-range"><option value="1">1か月</option><option value="6">6か月</option><option value="12" selected>1年</option><option value="24">2年</option><option value="36">3年</option><option value="60">5年</option><option value="120">10年</option></select>
-          <button type="button" class="nwh-refresh">再読み込み</button>
-        </div>
-        <section class="nwh-manual-entry" aria-labelledby="nwh-manual-title">
-          <h3 id="nwh-manual-title">口座資産を入力</h3>
-          <p class="nwh-manual-note">入力残高との差額を指定日付の通常の口座取引として登録します。プラスは収入、マイナスは支出に計上されます。</p>
-          <div class="nwh-manual-controls">
-            <label>口座<select class="nwh-manual-account" aria-label="口座"></select></label>
-            <label>日付<input class="nwh-manual-date" type="date" aria-label="日付"></label>
-            <label>金額（円）<input class="nwh-manual-amount" type="number" step="1" inputmode="numeric" placeholder="例：1250000" aria-label="金額（円）"></label>
-            <button type="button" class="nwh-manual-apply">反映</button>
-          </div>
-          <p class="nwh-manual-status" role="status" aria-live="polite" hidden></p>
-        </section>
-        <p class="nwh-status" aria-live="polite">口座情報を読み込み中…</p>
-        <p class="nwh-warning" hidden></p>
-        <div class="nwh-summary" hidden>
-          <div class="nwh-summary-primary-row">
-            <div class="nwh-summary-card"><span>世帯総資産（現在）</span><strong class="nwh-current">—</strong></div>
-            <div class="nwh-summary-card"><span>表示期間の世帯総資産増減</span><strong class="nwh-change">—</strong></div>
-          </div>
-          <div class="nwh-account-summary-section">
-            <h3>個別口座（現在）</h3>
-            <div class="nwh-account-summary-cards"></div>
-          </div>
-        </div>
-        <div class="nwh-charts"></div>
-        <details class="nwh-series-settings"><summary>グラフに表示する項目</summary><div class="nwh-series-options"><p class="nwh-empty">口座情報を読み込んでいます…</p></div></details>
-        <details class="nwh-series-settings nwh-monthly-dropdown"><summary>月ごとの金額を見る</summary><div class="nwh-monthly-content"><div class="nwh-table-wrap"><table class="nwh-table"><thead><tr class="nwh-table-header"></tr></thead><tbody class="nwh-table-body"></tbody></table></div></div></details>
-      </div>
-    </section></div>`);
-
-  const root = container.querySelector('.nwh-module');
-  if (!root) return;
-  const rangeSelect = root.querySelector('#nwh-range');
-  const refreshButton = root.querySelector('.nwh-refresh');
-  const status = root.querySelector('.nwh-status');
-  const warning = root.querySelector('.nwh-warning');
-  const summary = root.querySelector('.nwh-summary');
-  const charts = root.querySelector('.nwh-charts');
-  const tableHeader = root.querySelector('.nwh-table-header');
-  const tableBody = root.querySelector('.nwh-table-body');
-  const monthlyDetails = root.querySelector('.nwh-monthly-dropdown');
-  const manualAccountSelect = root.querySelector('.nwh-manual-account');
-  const manualDateInput = root.querySelector('.nwh-manual-date');
-  const manualAmountInput = root.querySelector('.nwh-manual-amount');
-  const manualApplyButton = root.querySelector('.nwh-manual-apply');
-  const manualStatus = root.querySelector('.nwh-manual-status');
-  const seriesSettings = root.querySelector('.nwh-series-settings');
-  const seriesOptionsContainer = root.querySelector('.nwh-series-options');
-  // Keep the period controls as the first item inside the page content section.
-  // Moving them outside this section broke the shared left alignment and spacing.
-  let running = false;
-  let reloadVersion = 0;
-  let activeLoadController = null;
-  const monthCache = readMonthCache();
-  let currentAccounts = [];
-  let currentRowsByMonth = new Map();
-  let currentMonths = [];
-  let currentToday = localDateKey();
-  let currentRangeStartMonth = shiftMonth(currentToday.slice(0, 7), -11);
-  let seriesSelection = { total: true, accounts: {} };
-
-  const fillManualAmount = () => {
-    // A balance input is posted to the Yuvomi ledger. Do not prefill a value
-    // from the legacy browser-only snapshot storage.
-    manualAmountInput.value = '';
-  };
-
-  const populateManualSelectors = (accounts) => {
-    const oldAccount = manualAccountSelect.value;
-    const oldDate = manualDateInput.value;
-    manualAccountSelect.replaceChildren();
-    for (const account of accounts) {
-      const option = document.createElement('option');
-      option.value = String(account.id);
-      option.textContent = account.name || `口座 ${account.id}`;
-      manualAccountSelect.append(option);
-    }
-    if (accounts.some((account) => String(account.id) === oldAccount)) manualAccountSelect.value = oldAccount;
-    const today = currentToday || localDateKey();
-    manualDateInput.max = today;
-    manualDateInput.min = `${shiftMonth(today.slice(0, 7), -119)}-01`;
-    manualDateInput.value = oldDate && oldDate <= today && oldDate >= manualDateInput.min ? oldDate : today;
-    fillManualAmount();
-  };
-
-  const updateDisplay = () => {
-    if (!currentAccounts.length || !currentMonths.length) return;
-    const historyInfo = makeHistory(currentAccounts, currentRowsByMonth, currentMonths, currentToday);
-    const currentMonth = currentToday.slice(0, 7);
-    const rangeStartMonth = currentRangeStartMonth || currentMonths[0];
-    let dataStart = historyInfo.earliestBudgetMonth && historyInfo.earliestBudgetMonth > rangeStartMonth
-      ? historyInfo.earliestBudgetMonth : rangeStartMonth;
-    const dailyMode = String(rangeSelect.value) === '1';
-    let points;
-    let pointMap;
-    let latest;
-    let first;
-    if (dailyMode) {
-      const firstDay = `${currentMonth}-01`;
-      const previousDay = shiftDate(firstDay, -1);
-      // Include one preceding point for the first day's day-over-day comparison,
-      // but only show days from the start of the current month in the main chart.
-      const allDailyPoints = makeDailyHistory(currentAccounts, currentRowsByMonth, datesBetween(previousDay, currentToday), currentToday);
-      points = allDailyPoints.filter((point) => point.date >= firstDay);
-      pointMap = new Map(allDailyPoints.map((point) => [point.date, point]));
-      latest = points.find((point) => point.date === currentToday) || points[points.length - 1];
-      first = points[0] || latest;
-    } else {
-      points = historyInfo.points.filter((point) => point.month >= dataStart);
-      pointMap = new Map(historyInfo.points.map((point) => [point.month, point]));
-      latest = points.find((point) => point.month === currentMonth) || points[points.length - 1];
-      first = points[0] || latest;
-    }
-    const currentTotal = currentAccounts.reduce((sum, account) => sum + Number(account.current_balance || 0), 0);
-    const periodChange = latest && first ? currentTotal - first.total : 0;
-    root.querySelector('.nwh-current').textContent = YEN.format(currentTotal);
-    const accountSummary = root.querySelector('.nwh-account-summary-cards');
-    accountSummary.replaceChildren();
-    accountSummary.insertAdjacentHTML('beforeend', currentAccounts.map((account) => {
-      const id = String(account.id);
-      const balance = Number(account.current_balance || 0);
-      return `<div class="nwh-summary-card nwh-account-summary-card"><span>${esc(account.name || `口座 ${id}`)}</span><strong>${esc(YEN.format(balance))}</strong></div>`;
-    }).join(''));
-    const changeEl = root.querySelector('.nwh-change');
-    changeEl.textContent = formatSignedYen(periodChange);
-    changeEl.classList.toggle('nwh-positive-text', periodChange > 0);
-    changeEl.classList.toggle('nwh-negative-text', periodChange < 0);
-    summary.hidden = false;
-
-    const monthlySummary = monthlyDetails?.querySelector('summary');
-    if (monthlySummary) monthlySummary.textContent = dailyMode ? '日ごとの金額を見る' : '月ごとの金額を見る';
-
-    const visibleSeries = selectedSeriesFor(currentAccounts, seriesSelection);
-    charts.replaceChildren();
-    charts.insertAdjacentHTML('beforeend', `<section class="nwh-combined-chart-panel">${buildLineChart(points, visibleSeries, dailyMode)}${buildDeltaChart(points, pointMap, visibleSeries, dailyMode)}</section>`);
-    charts.querySelectorAll('.nwh-svg-host').forEach((panel) => attachTooltips(panel, signal));
-
-    tableHeader.replaceChildren();
-    const headings = [dailyMode ? '日付' : '月', '世帯総資産', ...currentAccounts.map((account) => account.name || `口座 ${account.id}`), dailyMode ? '世帯総資産の前日比' : '世帯総資産の前月比'];
-    tableHeader.insertAdjacentHTML('beforeend', headings.map((heading) => `<th>${esc(heading)}</th>`).join(''));
-    tableBody.replaceChildren();
-    tableBody.insertAdjacentHTML('beforeend', [...points].reverse().map((point) => {
-      const previousKey = dailyMode ? shiftDate(point.date, -1) : shiftMonth(point.month, -1);
-      const previous = pointMap.get(previousKey);
-      const delta = previous ? point.total - previous.total : null;
-      const accountCells = currentAccounts.map((account) => `<td class="nwh-amount">${esc(YEN.format(Number(point.accountBalances?.[String(account.id)] || 0)))}</td>`).join('');
-      const label = dailyMode ? formatDate(point.date) : formatMonth(point.month);
-      const isCurrent = dailyMode ? point.date === currentToday : point.month === currentMonth;
-      return `<tr><td>${esc(label)}${isCurrent ? '（現在）' : ''}</td>
-        <td class="nwh-amount">${esc(YEN.format(point.total))}</td>${accountCells}<td class="nwh-amount ${delta > 0 ? 'nwh-positive-text' : delta < 0 ? 'nwh-negative-text' : ''}">${delta === null ? '—' : esc(formatSignedYen(delta))}</td></tr>`;
-    }).join(''));
-
-    if (historyInfo.earliestBudgetMonth && historyInfo.earliestAccountMonth && historyInfo.earliestAccountMonth > historyInfo.earliestBudgetMonth) {
-      warning.hidden = false;
-      warning.textContent = `家計簿の取引は ${formatMonth(historyInfo.earliestBudgetMonth)} から見つかりましたが、有効な口座に紐づく取引は ${formatMonth(historyInfo.earliestAccountMonth)} からです。これより前の取引に口座が設定されていない場合、グラフの期間は表示できても、その取引による残高増減は計算に反映されません。Budgetで3〜7月の取引の「口座」欄をご確認ください。`;
-    } else {
-      warning.hidden = true;
-      warning.textContent = '';
-    }
-    // Once the graph is ready, hide the transient loading/status line.
-    status.textContent = '';
-    status.hidden = true;
-    manualStatus.hidden = true;
-    manualStatus.textContent = '';
-  };
-
-  manualAccountSelect.addEventListener('change', fillManualAmount, { signal });
-  manualDateInput.addEventListener('change', fillManualAmount, { signal });
-  manualApplyButton.addEventListener('click', async () => {
-    if (manualApplyButton.disabled) return;
-    manualApplyButton.disabled = true;
-    const accountId = String(manualAccountSelect.value || '');
-    const date = String(manualDateInput.value || '');
-    const month = date.slice(0, 7);
-    const rawAmount = manualAmountInput.value.trim();
-    const amount = Number(rawAmount);
-    let transactionCommitted = false;
-    let operationLabel = '';
-    try {
-      const minDate = manualDateInput.min || '1900-01-01';
-      if (!accountId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date > currentToday || date < minDate || rawAmount === '' || !Number.isFinite(amount)) {
-        throw new Error('口座・日付・金額を正しく入力してください。日付は過去10年以内で指定してください。');
-      }
-
-      // Ensure the selected date and all later months are present in the graph
-      // range. The load uses the existing rate-limited sequential fetch path.
-      if (!currentMonths.includes(month) || month < currentRangeStartMonth) {
-        const ageMonths = (Number(currentToday.slice(0, 4)) - Number(month.slice(0, 4))) * 12
-          + (Number(currentToday.slice(5, 7)) - Number(month.slice(5, 7))) + 1;
-        const allowedRanges = [1, 6, 12, 24, 36, 60, 120];
-        const targetRange = allowedRanges.find((value) => value >= ageMonths);
-        if (!targetRange) throw new Error('入力日が取得可能な過去10年の範囲外です。');
-        rangeSelect.value = String(targetRange);
-        manualStatus.textContent = '計算に必要な取引履歴を読み込んでいます…';
-        manualStatus.hidden = false;
-        await load();
-        if (signal?.aborted) return;
-      }
-      if (!currentMonths.includes(month)) {
-        throw new Error('入力日から今日までの取引履歴を読み込めませんでした。再読み込みしてからお試しください。');
-      }
-
-      // Refresh the account balance and the two boundary months used by the
-      // calculation. Intermediate months stay on the module's 24-hour cache to
-      // avoid a burst of requests for a long historical range.
-      manualStatus.textContent = '口座残高と取引履歴を確認しています…';
-      manualStatus.hidden = false;
-      const accountResponse = await getWithBackoff('/budget/accounts', signal);
-      const allAccounts = Array.isArray(accountResponse?.data?.accounts) ? accountResponse.data.accounts : [];
-      currentAccounts = allAccounts.filter((item) => !item.archived);
-      const account = currentAccounts.find((item) => String(item.id) === accountId);
-      if (!account) throw new Error('選択した口座が見つかりません。');
-
-      const currentMonth = currentToday.slice(0, 7);
-      const monthsToRefresh = [...new Set([month, currentMonth])];
-      for (const refreshMonth of monthsToRefresh) {
-        const freshRows = await fetchMonthEntries(refreshMonth, currentMonth, signal, monthCache, true);
-        currentRowsByMonth.set(refreshMonth, freshRows);
-      }
-      if (signal?.aborted) return;
-
-      const currentBalance = Number(account.current_balance);
-      if (!Number.isFinite(currentBalance)) {
-        throw new Error('口座の現在残高を読み取れませんでした。');
-      }
-
-      // Reconstruct the account's ledger balance at the chosen date from its
-      // current balance minus booked movements strictly after that date.
-      // Applying the difference as a transaction dated on the chosen date
-      // leaves every earlier day/month untouched.
-      const movementsAfterDate = sumAccountMovementsAfter(currentRowsByMonth, accountId, date, currentToday);
-      const ledgerBalanceAtDate = currentBalance - movementsAfterDate;
-      const targetBalance = Math.round(amount);
-      const correction = Math.round(targetBalance - ledgerBalanceAtDate);
-
-      // Locate the module's own adjustment transaction for this exact account
-      // and date. Re-entry updates it rather than adding the same correction again.
-      const sameDayAdjustments = (currentRowsByMonth.get(month) || []).filter((entry) =>
-        String(entry?.account_id) === accountId
-        && entry?.date === date
-        && entry?.title === ADJUSTMENT_ENTRY_TITLE
-        && !(entry?.is_pending === true || Number(entry?.is_pending) === 1)
-        && !(entry?.is_recurring === true || Number(entry?.is_recurring) === 1)
-        && !entry?.recurrence_parent_id
-        && !entry?.transfer_entry_id
-        && Number.isFinite(Number(entry?.id))
-        && Number.isFinite(Number(entry?.amount))
-      );
-      if (sameDayAdjustments.length > 1) {
-        throw new Error('同じ口座・日付の残高調整取引が複数見つかりました。二重計上を防ぐため保存を中止しました。Budgetで重複を確認してください。');
-      }
-
-      const existingAdjustment = sameDayAdjustments[0] || null;
-      const oldAdjustmentAmount = existingAdjustment ? Number(existingAdjustment.amount) : 0;
-      const nextAdjustmentAmount = Math.round((oldAdjustmentAmount + correction) * 100) / 100;
-
-      if (!existingAdjustment && Math.abs(correction) < 0.5) {
-        operationLabel = '差額が0円のため、調整取引は追加していません';
-      } else if (existingAdjustment && Math.abs(correction) < 0.5) {
-        operationLabel = '既存の残高調整取引で入力額に一致しているため変更していません';
-      } else if (existingAdjustment && Math.abs(nextAdjustmentAmount) < 0.005) {
-        manualStatus.textContent = '不要になった既存の残高調整取引を削除しています…';
-        manualStatus.hidden = false;
-        await api.delete(`/budget/${encodeURIComponent(existingAdjustment.id)}`, { signal });
-        transactionCommitted = true;
-        operationLabel = '既存の残高調整取引を削除しました';
-      } else {
-        // Yuvomi requires an income category for a positive entry and an expense
-        // category for a negative entry. Use the first configured category of
-        // the correct type, matching Yuvomi's own default-category ordering.
-        const entryAmount = existingAdjustment ? nextAdjustmentAmount : correction;
-        const entryType = entryAmount < 0 ? 'expense' : 'income';
-        const categoryResponse = await getWithBackoff('/budget/categories', signal);
-        const categories = Array.isArray(categoryResponse?.data) ? categoryResponse.data : [];
-        const category = categories
-          .filter((item) => item?.type === entryType && typeof item?.key === 'string')
-          .sort((a, b) => (Number(a.sort_order) - Number(b.sort_order)) || String(a.name || '').localeCompare(String(b.name || '')))[0];
-        if (!category?.key) throw new Error(`Yuvomiに${entryType === 'income' ? '収入' : '支出'}カテゴリが見つかりません。Budgetのカテゴリ設定をご確認ください。`);
-
-        if (existingAdjustment) {
-          manualStatus.textContent = '既存の残高調整取引を更新しています…';
-          manualStatus.hidden = false;
-          await api.put(`/budget/${encodeURIComponent(existingAdjustment.id)}`, {
-            amount: nextAdjustmentAmount,
-            category: category.key,
-            subcategory: '',
-          }, { signal });
-          transactionCommitted = true;
-          operationLabel = '既存の残高調整取引を更新しました';
-        } else {
-          manualStatus.textContent = '口座取引に残高調整を登録しています…';
-          manualStatus.hidden = false;
-          const idempotencyKey = `nwh-${accountId}-${date}-${targetBalance}`;
-          await api.post('/budget', {
-            title: ADJUSTMENT_ENTRY_TITLE,
-            amount: correction,
-            category: category.key,
-            subcategory: '',
-            date,
-            account_id: Number(accountId),
-            is_recurring: false,
-            visibility: 'shared',
-          }, {
-            signal,
-            headers: { 'Idempotency-Key': idempotencyKey },
-          });
-          transactionCommitted = true;
-          operationLabel = '口座取引に残高調整を追加しました';
-        }
-      }
-
-      // Refresh account balances and the affected months from Yuvomi so the
-      // graph is redrawn from the same ledger that the other Budget screens use.
-      manualStatus.textContent = '保存結果を確認しています…';
-      manualStatus.hidden = false;
-      const refreshedAccountResponse = await getWithBackoff('/budget/accounts', signal);
-      const refreshedAccounts = Array.isArray(refreshedAccountResponse?.data?.accounts)
-        ? refreshedAccountResponse.data.accounts : [];
-      currentAccounts = refreshedAccounts.filter((item) => !item.archived);
-      for (const refreshMonth of monthsToRefresh) {
-        const freshRows = await fetchMonthEntries(refreshMonth, currentMonth, signal, monthCache, true);
-        currentRowsByMonth.set(refreshMonth, freshRows);
-      }
-      if (signal?.aborted) return;
-
-      updateDisplay();
-      const refreshedAccount = currentAccounts.find((item) => String(item.id) === accountId);
-      const signedDelta = formatSignedYen(correction);
-      manualStatus.textContent = `${formatDate(date)}時点の「${account.name || `口座 ${accountId}`}」を${YEN.format(targetBalance)}に合わせました。${operationLabel}（差額 ${signedDelta}）。Yuvomiの口座残高と資産推移に反映しました。`;
-      if (refreshedAccount && !Number.isFinite(Number(refreshedAccount.current_balance))) {
-        manualStatus.textContent += ' ただし現在残高の再取得に失敗しています。Budget → Accounts もご確認ください。';
-      }
-      manualStatus.hidden = false;
-    } catch (error) {
-      if (signal?.aborted) return;
-      const suffix = transactionCommitted
-        ? ' 取引自体はYuvomiに保存済みです。再読み込みして反映状況をご確認ください。'
-        : '';
-      manualStatus.textContent = `保存できませんでした：${error?.message || '不明なエラー'}${suffix}`;
-      manualStatus.hidden = false;
-    } finally {
-      manualApplyButton.disabled = false;
-    }
-  }, { signal });
-
-  seriesSettings?.addEventListener('toggle', () => {
-    if (seriesSettings.open) {
-      requestAnimationFrame(() => seriesSettings.querySelector('.nwh-series-options')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
-    }
-  }, { signal });
-
-  monthlyDetails?.addEventListener('toggle', () => {
-    if (monthlyDetails.open) {
-      requestAnimationFrame(() => monthlyDetails.querySelector('.nwh-monthly-content')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
-    }
-  }, { signal });
-
-  const load = async ({ forceRefresh = false } = {}) => {
-    if (signal?.aborted) return;
-    // Cancel an in-progress load before starting another, so changing the range
-    // or pressing Refresh can never create overlapping API request batches.
-    activeLoadController?.abort();
-    activeLoadController = new AbortController();
-    const requestSignal = activeLoadController.signal;
-    running = true;
-    const version = ++reloadVersion;
-    status.hidden = false;
-    status.textContent = '口座情報を読み込み中…';
-    manualStatus.hidden = true;
-    charts.replaceChildren();
-    summary.hidden = true;
-    warning.hidden = true;
-    tableBody.replaceChildren();
-    rangeSelect.disabled = true;
-    refreshButton.disabled = true;
-    try {
-      const accountResponse = await getWithBackoff('/budget/accounts', requestSignal);
-      if (signal?.aborted || requestSignal.aborted || version !== reloadVersion) return;
-      const accountData = accountResponse?.data;
-      const accounts = Array.isArray(accountData?.accounts) ? accountData.accounts : [];
-      const activeAccounts = accounts.filter((account) => !account.archived);
-      if (!activeAccounts.length) throw new Error('有効な口座がありません。Budget → Accounts で口座を登録してください。');
-
-      const today = localDateKey();
-      const currentMonth = today.slice(0, 7);
-      const rangeMonths = Number(rangeSelect.value) || 12;
-      const rangeStartMonth = shiftMonth(currentMonth, -(rangeMonths - 1));
-      // Include one preceding month solely to calculate the first visible month's delta.
-      const loadStartMonth = shiftMonth(rangeStartMonth, -1);
-      const months = monthsBetween(loadStartMonth, currentMonth);
-      currentRangeStartMonth = rangeStartMonth;
-      const rowsByMonth = new Map();
-      for (let i = 0; i < months.length; i += 1) {
-        const month = months[i];
-        const entries = await fetchMonthEntries(month, currentMonth, requestSignal, monthCache, forceRefresh);
-        if (signal?.aborted || requestSignal.aborted || version !== reloadVersion) return;
-        rowsByMonth.set(month, entries);
-        status.textContent = `取引履歴を集計中… ${i + 1} / ${months.length} か月（初回はゆっくり読み込みます）`;
-      }
-      if (signal?.aborted || requestSignal.aborted || version !== reloadVersion) return;
-
-      currentAccounts = activeAccounts;
-      currentRowsByMonth = rowsByMonth;
-      currentMonths = months;
-      currentToday = today;
-      seriesSelection = readSeriesSelection(activeAccounts);
-      populateManualSelectors(activeAccounts);
-      renderSeriesOptions(seriesOptionsContainer, activeAccounts, seriesSelection, updateDisplay);
-      updateDisplay();
-    } catch (error) {
-      if (signal?.aborted || requestSignal.aborted || version !== reloadVersion) return;
-      status.hidden = false;
-      status.textContent = `読み込みに失敗しました：${error?.message || '不明なエラー'}`;
-      charts.replaceChildren();
-    } finally {
-      if (!signal?.aborted && !requestSignal.aborted && version === reloadVersion) {
-        running = false;
-        rangeSelect.disabled = false;
-        refreshButton.disabled = false;
-      }
-    }
-  };
-
-  rangeSelect.addEventListener('change', () => {
-    load();
-  }, { signal });
-  refreshButton.addEventListener('click', () => {
-    clearMonthCache();
-    for (const key of Object.keys(monthCache)) delete monthCache[key];
-    load({ forceRefresh: true });
-  }, { signal });
-  signal?.addEventListener('abort', () => {
-    activeLoadController?.abort();
-    reloadVersion += 1;
-  }, { once: true });
-  load();
+async function runPool(items, task) {
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const item = items[next];
+			next += 1;
+			await task(item);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
 }
+function readCache(store, user) {
+	try {
+		store?.removeItem(OLD_CACHE_KEY);
+		const cache = JSON.parse(store?.getItem("yuvomi-net-worth-history.cache.v2") ?? "null");
+		if (!cache || cache.user !== user || !Array.isArray(cache.accounts)) return null;
+		if (!isObject(cache.months) || !isObject(cache.anchor?.balances)) return null;
+		return cache;
+	} catch {
+		return null;
+	}
+}
+function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) {
+	const initial = readCache(store, user);
+	const months = new Map(Object.entries(initial?.months ?? {}));
+	let anchor = initial?.anchor ?? null;
+	let personal = initial?.personal ?? null;
+	const fetchAccounts = async (signal) => parseAccounts(await getWithRetry(api, "/budget/accounts", signal));
+	/** 個人別家計簿モードか。共有モードでは scope を変えても結果が同じなので1回で済む。 */
+	const fetchPersonal = async (signal) => {
+		try {
+			const data = dataOf(await getWithRetry(api, "/preferences", signal));
+			return !(isObject(data) && data["budget_mode"] === "shared");
+		} catch (error) {
+			if (signal.aborted) throw error;
+			return true;
+		}
+	};
+	const fetchEntries = async (month, signal) => {
+		const scopes = personal === false ? ["household"] : ["mine", "household"];
+		const lists = await Promise.all(scopes.map(async (scope) => parseEntries(await getWithRetry(api, `/budget?month=${month}&scope=${scope}`, signal))));
+		return [...new Map(lists.flat().map((entry) => [entry.id, entry])).values()];
+	};
+	const updateMode = async (signal) => {
+		const next = await fetchPersonal(signal);
+		if (personal !== null && personal !== next) months.clear();
+		personal = next;
+	};
+	/** 保存しておいた残高と、今の残高から逆算した残高が一致するか。 */
+	const anchorHolds = (accounts, today) => {
+		if (!anchor) return false;
+		const { date, balances } = anchor;
+		if (shiftMonth(monthOf(today), 1 - loadedMonths(months, today)) > shiftMonth(monthOf(date), 1)) return false;
+		if (Object.keys(balances).length !== accounts.length) return false;
+		const [point] = balancesAt({
+			accounts,
+			months,
+			today
+		}, [date]);
+		return accounts.every(({ id }) => {
+			const saved = balances[id];
+			return saved !== void 0 && Math.abs((point?.balances.get(id) ?? 0) - saved) < .005;
+		});
+	};
+	const save = (accounts, today) => {
+		const date = monthEnd(shiftMonth(monthOf(today), -2));
+		const [point] = balancesAt({
+			accounts,
+			months,
+			today
+		}, [date]);
+		anchor = {
+			date,
+			balances: Object.fromEntries(point?.balances ?? [])
+		};
+		const cache = {
+			user,
+			personal: personal !== false,
+			today,
+			accounts,
+			months: Object.fromEntries(months),
+			anchor
+		};
+		try {
+			store?.setItem(CACHE_KEY, JSON.stringify(cache));
+		} catch {}
+	};
+	return {
+		cached: () => initial ? {
+			accounts: initial.accounts,
+			months,
+			today: initial.today
+		} : null,
+		async load({ range, force = false, signal, onProgress }) {
+			const today = todayKey(now());
+			const wanted = recentMonths(monthOf(today), Math.max(range, FRESH_MONTHS));
+			const recent = wanted.slice(0, FRESH_MONTHS);
+			let [accounts] = await Promise.all([fetchAccounts(signal), updateMode(signal)]);
+			if (!accounts.length) return {
+				accounts,
+				months,
+				today
+			};
+			const fetched = /* @__PURE__ */ new Set();
+			const fetchMonths = async (list) => {
+				const total = fetched.size + list.length;
+				await runPool(list, async (month) => {
+					const data = aggregate(await fetchEntries(month, signal));
+					signal.throwIfAborted();
+					months.set(month, {
+						...data,
+						at: now().getTime()
+					});
+					fetched.add(month);
+					if (recent.every((item) => fetched.has(item))) onProgress?.({
+						accounts,
+						months,
+						today
+					}, fetched.size, total);
+				});
+			};
+			const isStale = (month) => {
+				const cachedMonth = months.get(month);
+				return !cachedMonth || now().getTime() - cachedMonth.at > MAX_AGE_MS;
+			};
+			await fetchMonths(wanted.filter((month) => force || recent.includes(month) || isStale(month)));
+			accounts = await fetchAccounts(signal);
+			if (!anchorHolds(accounts, today)) {
+				for (const month of [...months.keys()]) if (!wanted.includes(month)) months.delete(month);
+				const rest = wanted.filter((month) => !fetched.has(month));
+				if (rest.length) {
+					await fetchMonths(rest);
+					accounts = await fetchAccounts(signal);
+				}
+			}
+			signal.throwIfAborted();
+			save(accounts, today);
+			return {
+				accounts,
+				months,
+				today
+			};
+		},
+		async fetchFresh(list, signal) {
+			if (personal === null) await updateMode(signal);
+			const entries = [];
+			await runPool(list, async (month) => {
+				entries.push(...await fetchEntries(month, signal));
+			});
+			return {
+				accounts: await fetchAccounts(signal),
+				entries
+			};
+		}
+	};
+}
+// src/adjust.ts
+/** この名前の取引を「前回の調整」とみなす。v1 で登録した分も更新できるよう変更しない。 */
+var ADJUSTMENT_TITLE = "資産推移モジュールによる残高調整";
+function validateRequest(request) {
+	const { date, today } = request;
+	if (!isValidDate(date)) return "日付を入力してください。";
+	if (date > today) return "未来の日付は指定できません。";
+	if (monthOf(date) < shiftMonth(monthOf(today), -119)) return "日付は過去10年以内で指定してください。";
+	return null;
+}
+/** entries には request.date の月から今月までの全取引が必要。 */
+function planAdjustment(account, entries, request) {
+	const { date, target, today } = request;
+	const own = entries.filter((entry) => entry.account_id === account.id && !entry.is_pending);
+	const later = own.filter((entry) => entry.date > date && entry.date <= today).reduce((sum, entry) => sum + entry.amount, 0);
+	const ledger = Math.round((account.balance - later) * 100) / 100;
+	const correction = Math.round(target - ledger);
+	const existing = own.filter((entry) => entry.date === date && entry.title === "資産推移モジュールによる残高調整" && !entry.is_recurring && entry.recurrence_parent_id === null && entry.transfer_entry_id === null);
+	if (existing.length > 1) throw new Error("同じ口座・日付の残高調整が複数あります。二重計上を防ぐため中止しました。家計簿で重複を確認してください。");
+	const old = existing[0];
+	const previousAmount = old?.amount ?? 0;
+	const amount = Math.round((previousAmount + correction) * 100) / 100;
+	const base = {
+		ledger,
+		correction,
+		previousAmount,
+		amount,
+		entryId: old?.id ?? null
+	};
+	if (correction === 0) return {
+		...base,
+		action: "none"
+	};
+	if (!old) return {
+		...base,
+		action: "create"
+	};
+	return {
+		...base,
+		action: Math.abs(amount) < .005 ? "delete" : "update"
+	};
+}
+function samePlan(a, b) {
+	return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount;
+}
+async function preparePlan(loader, request, signal) {
+	const months = [];
+	for (const month of recentMonths(monthOf(request.today), 120)) {
+		if (month < monthOf(request.date)) break;
+		months.push(month);
+	}
+	const { accounts, entries } = await loader.fetchFresh(months, signal);
+	const account = accounts.find((item) => item.id === request.accountId);
+	if (!account) throw new Error("選択した口座が見つかりません。");
+	return planAdjustment(account, entries, request);
+}
+/** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
+async function defaultCategory(api, amount, signal) {
+	const type = amount < 0 ? "expense" : "income";
+	const [first] = ((await getWithRetry(api, "/budget/categories", signal))?.data ?? []).filter((item) => item.type === type && typeof item.key === "string").sort((a, b) => Number(a.sort_order) - Number(b.sort_order));
+	if (!first) throw new Error(`${type === "income" ? "収入" : "支出"}カテゴリがありません。`);
+	return {
+		key: String(first.key),
+		name: String(first.label || first.name || first.key)
+	};
+}
+/** 登録・更新する取引のカテゴリを選び直す必要があるか。符号が同じ更新なら元のまま残す。 */
+function needsCategory(plan) {
+	if (plan.action === "create") return true;
+	return plan.action === "update" && plan.amount < 0 !== plan.previousAmount < 0;
+}
+async function applyPlan(api, plan, request, category, idempotencyKey) {
+	if (plan.action === "delete") await api.delete(`/budget/${plan.entryId}`);
+	else if (plan.action === "update") await api.put(`/budget/${plan.entryId}`, {
+		amount: plan.amount,
+		...category ? {
+			category: category.key,
+			subcategory: ""
+		} : {}
+	});
+	else if (plan.action === "create") await api.post("/budget", {
+		title: ADJUSTMENT_TITLE,
+		amount: plan.amount,
+		category: category?.key,
+		subcategory: "",
+		date: request.date,
+		account_id: request.accountId,
+		is_recurring: false,
+		visibility: "shared"
+	}, { headers: { "Idempotency-Key": idempotencyKey } });
+}
+// src/dialog.ts
+function newKey() {
+	const bytes = crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16));
+	return `nwh-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+function field(text, control) {
+	const label = el("label", void 0, text);
+	label.append(control);
+	return label;
+}
+function describe(plan, request, category) {
+	const type = plan.amount < 0 ? "支出" : "収入";
+	const into = category ? `（カテゴリ: ${category.name}）` : "";
+	switch (plan.action) {
+		case "none": return "帳簿の残高と一致しています。登録するものはありません。";
+		case "create": return `${dateLabel(request.date)}の${type}${into}として${yen(Math.abs(plan.amount))}を登録します。収入・支出の統計にも含まれます。`;
+		case "update": return `この日の登録済みの調整を ${signedYen(plan.previousAmount)} から ${signedYen(plan.amount)} に変更します${into}。`;
+		case "delete": return `この日の登録済みの調整（${signedYen(plan.previousAmount)}）が不要になるため、削除します。`;
+	}
+}
+function openAdjustDialog(options) {
+	const { api, loader, accounts, host, signal, onSaved } = options;
+	const controller = new AbortController();
+	const active = AbortSignal.any([signal, controller.signal]);
+	const today = todayKey();
+	const dialog = el("dialog", "nwh-dialog");
+	const form = el("form");
+	form.noValidate = true;
+	const title = el("h2", void 0, "残高を記録");
+	title.id = "nwh-dialog-title";
+	dialog.setAttribute("aria-labelledby", title.id);
+	const account = el("select");
+	for (const item of accounts) {
+		const option = el("option", void 0, item.name);
+		option.value = String(item.id);
+		account.append(option);
+	}
+	const date = el("input");
+	date.type = "date";
+	date.value = today;
+	date.max = today;
+	date.min = `${shiftMonth(monthOf(today), -119)}-01`;
+	const amount = el("input");
+	amount.type = "text";
+	amount.inputMode = "numeric";
+	amount.autocomplete = "off";
+	amount.placeholder = "例: 1,250,000";
+	const fields = el("fieldset", "nwh-fields");
+	fields.append(field("口座", account), field("日付", date), field("その日の残高（円）", amount));
+	const review = el("div", "nwh-review");
+	review.hidden = true;
+	const message = el("p", "nwh-dialog__message");
+	message.setAttribute("role", "status");
+	const cancel = button("キャンセル", "nwh-button");
+	const submit = button("差額を確認", "nwh-button nwh-button--primary");
+	submit.type = "submit";
+	const actions = el("div", "nwh-dialog__actions");
+	actions.append(cancel, submit);
+	form.append(title, el("p", "nwh-note", "通帳などの残高を入れると、帳簿との差額を取引として登録します。"), fields, review, message, actions);
+	dialog.append(form);
+	let pending = null;
+	let writing = false;
+	const setMessage = (text, isError = false) => {
+		message.textContent = text;
+		message.classList.toggle("nwh-error", isError);
+	};
+	const setBusy = (busy) => {
+		submit.disabled = busy;
+		fields.disabled = busy || pending !== null;
+	};
+	const showInput = () => {
+		pending = null;
+		review.hidden = true;
+		cancel.textContent = "キャンセル";
+		submit.textContent = "差額を確認";
+		submit.hidden = false;
+		setBusy(false);
+	};
+	const showReview = (request, plan, category) => {
+		pending = {
+			request,
+			plan,
+			category,
+			key: newKey()
+		};
+		const list = el("dl");
+		for (const [name, value] of [
+			["帳簿の残高", yen(plan.ledger)],
+			["入力した残高", yen(request.target)],
+			["差額", signedYen(plan.correction)]
+		]) list.append(el("dt", void 0, name), el("dd", "nwh-num", value));
+		review.replaceChildren(list, el("p", void 0, describe(plan, request, category)));
+		review.hidden = false;
+		cancel.textContent = "戻る";
+		submit.textContent = "登録する";
+		submit.hidden = plan.action === "none";
+		setBusy(false);
+	};
+	const readRequest = () => {
+		const target = parseYen(amount.value);
+		if (target === null) return "残高を整数で入力してください。";
+		const request = {
+			accountId: Number(account.value),
+			date: date.value,
+			target,
+			today: todayKey()
+		};
+		return validateRequest(request) ?? request;
+	};
+	const prepare = async (request) => {
+		const plan = await preparePlan(loader, request, active);
+		return [plan, needsCategory(plan) ? await defaultCategory(api, plan.amount, active) : null];
+	};
+	const onSubmit = async () => {
+		const current = pending;
+		const request = current?.request ?? readRequest();
+		if (typeof request === "string") {
+			setMessage(request, true);
+			return;
+		}
+		setBusy(true);
+		setMessage("最新の取引を確認しています…");
+		try {
+			const [plan, category] = await prepare(request);
+			active.throwIfAborted();
+			if (!current) {
+				showReview(request, plan, category);
+				setMessage("");
+				return;
+			}
+			if (!samePlan(plan, current.plan)) {
+				showReview(request, plan, category);
+				setMessage("確認中に取引が変わったため、差額を計算し直しました。", true);
+				return;
+			}
+			setMessage("登録しています…");
+			writing = true;
+			await applyPlan(api, plan, request, category, current.key);
+			writing = false;
+			const name = accounts.find((item) => item.id === request.accountId)?.name ?? "";
+			onSaved(`${dateLabel(request.date)}の「${name}」を${yen(request.target)}に合わせました。`);
+			dialog.close();
+		} catch (error) {
+			writing = false;
+			if (active.aborted) return;
+			setBusy(false);
+			setMessage(error instanceof Error ? error.message : "不明なエラーです。", true);
+		}
+	};
+	form.addEventListener("submit", (event) => {
+		event.preventDefault();
+		if (!submit.disabled) onSubmit();
+	});
+	cancel.addEventListener("click", () => {
+		if (writing) return;
+		setMessage("");
+		if (pending) showInput();
+		else dialog.close();
+	});
+	dialog.addEventListener("cancel", (event) => {
+		if (writing) event.preventDefault();
+	});
+	dialog.addEventListener("close", () => {
+		controller.abort();
+		dialog.remove();
+	});
+	signal.addEventListener("abort", () => dialog.close(), { signal: controller.signal });
+	host.append(dialog);
+	dialog.showModal();
+	amount.focus();
+}
+// src/index.ts
+var RANGES = [
+	[1, "今月"],
+	[6, "6か月"],
+	[12, "1年"],
+	[24, "2年"],
+	[36, "3年"],
+	[60, "5年"],
+	[120, "10年"]
+];
+var RANGE_KEY = "yuvomi-net-worth-history.range.v1";
+var SERIES_KEY = "yuvomi-net-worth-history.visible-series.v2";
+var COLORS = 7;
+function storage() {
+	try {
+		return window.localStorage;
+	} catch {
+		return null;
+	}
+}
+function write(key, value) {
+	try {
+		storage()?.setItem(key, value);
+	} catch {}
+}
+function readVisible() {
+	try {
+		const saved = JSON.parse(storage()?.getItem(SERIES_KEY) ?? "{}");
+		return {
+			total: saved.total !== false,
+			accounts: { ...saved.accounts }
+		};
+	} catch {
+		return {
+			total: true,
+			accounts: {}
+		};
+	}
+}
+function readRange() {
+	const saved = Number(storage()?.getItem(RANGE_KEY));
+	return RANGES.some(([months]) => months === saved) ? saved : 12;
+}
+var colorOf = (index) => index < COLORS ? `nwh-c-${index + 1}` : "nwh-c-rest";
+function render(container, context = {}) {
+	const signal = context.signal ?? new AbortController().signal;
+	const loader = createLoader(api, String(context.user?.id ?? ""), storage());
+	const visible = readVisible();
+	let range = readRange();
+	let snapshot = null;
+	let view = null;
+	let loading = null;
+	const toolbar = el("div", "page-toolbar");
+	toolbar.append(el("h1", "page-toolbar__title", "資産推移"));
+	const body = el("div", "app-page__body");
+	const root = el("section", "page-section nwh");
+	body.append(root);
+	const hero = el("div", "nwh-hero");
+	const heroText = el("div");
+	const total = el("p", "nwh-hero__value", "—");
+	const change = el("p", "nwh-hero__change");
+	heroText.append(el("p", "nwh-note", "世帯総資産（現在）"), total, change);
+	const record = button("残高を記録", "nwh-button nwh-button--primary");
+	record.disabled = true;
+	const reload = button("再読み込み", "nwh-button");
+	const actions = el("div", "nwh-actions");
+	actions.append(record, reload);
+	hero.append(heroText, actions);
+	const ranges = el("div", "nwh-ranges");
+	ranges.setAttribute("role", "group");
+	ranges.setAttribute("aria-label", "表示期間");
+	const rangeButtons = RANGES.map(([months, label]) => {
+		const node = button(label, "nwh-range");
+		node.setAttribute("aria-pressed", String(months === range));
+		node.addEventListener("click", () => {
+			if (months === range) return;
+			range = months;
+			write(RANGE_KEY, String(range));
+			rangeButtons.forEach((other) => other.setAttribute("aria-pressed", String(other === node)));
+			redraw();
+			load();
+		});
+		return node;
+	});
+	ranges.append(...rangeButtons);
+	const status = el("p", "nwh-status");
+	status.setAttribute("role", "status");
+	const notice = el("p", "nwh-notice");
+	notice.setAttribute("role", "status");
+	notice.hidden = true;
+	const chart = el("div", "nwh-chart");
+	const cards = el("div", "nwh-cards");
+	cards.setAttribute("role", "group");
+	cards.setAttribute("aria-label", "グラフに表示する項目");
+	const warning = el("p", "nwh-notice nwh-notice--warning");
+	warning.hidden = true;
+	const details = el("details", "nwh-details");
+	const summary = el("summary");
+	const tableHost = el("div", "nwh-table-wrap");
+	details.append(summary, tableHost);
+	root.append(hero, notice, ranges, status, chart, cards, warning, details);
+	container.replaceChildren(toolbar, body);
+	const isVisible = (account) => visible.accounts[account.id] !== false;
+	const drawLines = () => {
+		if (!snapshot || !view) return;
+		const series = snapshot.accounts.flatMap((account, i) => isVisible(account) ? [{
+			id: account.id,
+			name: account.name,
+			className: colorOf(i)
+		}] : []);
+		if (visible.total) series.unshift({
+			id: null,
+			name: "世帯総資産",
+			className: "nwh-c-total"
+		});
+		if (series.length) drawChart(chart, view, series);
+		else chart.replaceChildren(el("p", "nwh-empty", "下の項目を押すとグラフに表示されます。"));
+	};
+	const card = (name, balance, color, pressed, toggle) => {
+		const node = button("", "nwh-card");
+		node.setAttribute("aria-pressed", String(pressed));
+		const label = el("span", "nwh-card__name");
+		label.append(el("i", `nwh-key ${color}`), name);
+		node.append(label, el("span", "nwh-num", yen(balance)));
+		node.addEventListener("click", () => {
+			toggle();
+			node.setAttribute("aria-pressed", String(node.getAttribute("aria-pressed") !== "true"));
+			write(SERIES_KEY, JSON.stringify(visible));
+			drawLines();
+		});
+		return node;
+	};
+	const drawCards = (accounts, sum) => {
+		cards.replaceChildren(card("世帯総資産", sum, "nwh-c-total", visible.total, () => {
+			visible.total = !visible.total;
+		}), ...accounts.map((account, i) => card(account.name, account.balance, colorOf(i), isVisible(account), () => {
+			visible.accounts[account.id] = !isVisible(account);
+		})));
+	};
+	const drawTable = () => {
+		if (!details.open || !snapshot || !view) return;
+		const { accounts, today } = snapshot;
+		const { points, previous, daily } = view;
+		const table = el("table", "nwh-table");
+		const head = table.createTHead().insertRow();
+		const titles = [
+			daily ? "日付" : "月",
+			"世帯総資産",
+			daily ? "前日比" : "前月比"
+		];
+		for (const text of [...titles, ...accounts.map((account) => account.name)]) {
+			const cell = el("th", void 0, text);
+			cell.scope = "col";
+			head.append(cell);
+		}
+		const rows = table.createTBody();
+		for (let i = points.length - 1; i >= 0; i -= 1) {
+			const point = points[i];
+			if (!point) continue;
+			const delta = point.total - (points[i - 1] ?? previous).total;
+			const label = daily ? dateLabel(point.date) : monthLabel(point.date);
+			const row = rows.insertRow();
+			const heading = el("th", void 0, point.date === today ? `${label}（現在）` : label);
+			heading.scope = "row";
+			row.append(heading, el("td", void 0, yen(point.total)), el("td", trend(delta), signedYen(delta)), ...accounts.map(({ id }) => el("td", void 0, yen(point.balances.get(id) ?? 0))));
+		}
+		tableHost.replaceChildren(table);
+	};
+	const drawWarning = (accounts, current) => {
+		const messages = [];
+		const { firstEntryMonth, firstLinkedMonth } = current;
+		if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) {
+			const until = firstLinkedMonth ? `${monthLabel(firstLinkedMonth)}より前` : "この期間";
+			messages.push(`${until}の取引には口座が設定されていないため、残高の増減に反映されていません。家計簿で取引の「口座」を設定すると反映されます。`);
+		}
+		if ([...new Set(accounts.map((account) => account.currency ?? "JPY"))].some((currency) => currency !== "JPY")) messages.push("円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。");
+		warning.textContent = messages.join("\n");
+		warning.hidden = messages.length === 0;
+	};
+	const redraw = () => {
+		view = snapshot && buildView(snapshot, range);
+		if (!snapshot || !view) return;
+		const { accounts } = snapshot;
+		const now = view.points.at(-1)?.total ?? 0;
+		const diff = now - view.previous.total;
+		total.textContent = yen(now);
+		change.replaceChildren(el("strong", trend(diff), signedYen(diff)), `（${dateLabel(view.previous.date)}から）`);
+		summary.textContent = view.daily ? "日ごとの金額を表で見る" : "月ごとの金額を表で見る";
+		record.disabled = false;
+		root.classList.add("nwh--ready");
+		drawCards(accounts, now);
+		drawLines();
+		drawTable();
+		drawWarning(accounts, view);
+	};
+	const load = async (force = false) => {
+		loading?.abort();
+		const controller = new AbortController();
+		loading = controller;
+		const active = AbortSignal.any([signal, controller.signal]);
+		let frame = 0;
+		status.classList.remove("nwh-error");
+		status.textContent = snapshot ? "最新の内容を確認しています…" : "読み込んでいます…";
+		try {
+			const result = await loader.load({
+				range,
+				force,
+				signal: active,
+				onProgress(partial, done, count) {
+					if (active.aborted) return;
+					if (done < count) status.textContent = `読み込んでいます… ${done} / ${count} か月`;
+					snapshot = partial;
+					frame ||= requestAnimationFrame(() => {
+						frame = 0;
+						if (!active.aborted) redraw();
+					});
+				}
+			});
+			cancelAnimationFrame(frame);
+			snapshot = result;
+			status.textContent = "";
+			if (result.accounts.length) redraw();
+			else {
+				root.classList.remove("nwh--ready");
+				status.textContent = "口座がありません。家計簿の「口座」で登録してください。";
+			}
+		} catch (error) {
+			if (active.aborted) return;
+			const reason = error instanceof Error ? error.message : "不明なエラー";
+			status.classList.add("nwh-error");
+			status.textContent = `読み込めませんでした: ${reason}${snapshot ? "（前回までの内容を表示しています）" : ""}`;
+		}
+	};
+	reload.addEventListener("click", () => {
+		notice.hidden = true;
+		load(true);
+	});
+	record.addEventListener("click", () => {
+		if (!snapshot) return;
+		notice.hidden = true;
+		openAdjustDialog({
+			api,
+			loader,
+			accounts: snapshot.accounts,
+			host: root,
+			signal,
+			onSaved(message) {
+				notice.textContent = message;
+				notice.hidden = false;
+				load();
+			}
+		});
+	});
+	details.addEventListener("toggle", drawTable);
+	let width = 0;
+	const observer = new ResizeObserver(() => {
+		if (chart.clientWidth === width) return;
+		width = chart.clientWidth;
+		drawLines();
+	});
+	observer.observe(chart);
+	signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+	snapshot = loader.cached();
+	redraw();
+	load();
+}
+export { render };

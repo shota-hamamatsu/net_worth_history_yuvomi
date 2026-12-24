@@ -2,8 +2,8 @@
   "manifestVersion": 1,
   "id": "net-worth-history",
   "name": "資産推移",
-  "version": "1.0.17",
-  "description": "指定日残高との差額を通常の口座取引として登録し、Yuvomi本体の口座残高・資産推移に反映する資産推移グラフ。",
+  "version": "2.0.0",
+  "description": "家計簿の口座残高と取引から、世帯総資産と口座ごとの推移をグラフで表示します。指定日の残高との差額を取引として登録できます。",
   "entry": "index.js",
   "style": "style.css",
   "icon": "chart-no-axes-combined",
@@ -15,8 +15,8 @@
     "order": 80
   },
   "page": {
-    "composition": "reading",
-    "width": "reading",
+    "composition": "data",
+    "width": "content",
     "navigation": "standard",
     "responsive": "standard"
   }

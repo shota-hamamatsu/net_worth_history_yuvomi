@@ -1,0 +1,25 @@
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Editor
+.vscode/
+.idea/
+
+# Logs / env
+*.log
+.env
+.env.*
+!.env.example
+
+# Dependencies / build (add as needed)
+node_modules/
+dist/
+build/
+
+# Personal Claude Code settings (not shared)
+CLAUDE.local.md
+
+# npm run package
+*.zip

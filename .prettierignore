@@ -1,0 +1,10 @@
+# Build output and dependencies
+node_modules/
+modules/
+dist/
+package-lock.json
+
+# Documents (left as written, not reformatted)
+*.md
+docs/
+
