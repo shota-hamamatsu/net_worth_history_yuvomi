@@ -1,13 +1,10 @@
 // 「残高を記録」ダイアログ。入力 → 差額の確認 → 登録 の順に進む。
+import type { Api } from '/api.js';
 import {
-    type Category,
     type Plan,
     type Request,
-    type WriteApi,
     MAX_MONTHS,
     applyPlan,
-    defaultCategory,
-    needsCategory,
     preparePlan,
     samePlan,
     validateRequest,
@@ -17,7 +14,7 @@ import type { Loader } from './loader.ts';
 import { type Account, monthOf, parseYen, shiftMonth, todayKey } from './logic.ts';
 
 interface Options {
-    api: WriteApi;
+    api: Api;
     loader: Loader;
     accounts: Account[];
     host: HTMLElement;
@@ -37,9 +34,9 @@ function field(text: string, control: HTMLElement): HTMLLabelElement {
     return label;
 }
 
-function describe(plan: Plan, request: Request, category: Category | null): string {
+function describe(plan: Plan, request: Request): string {
     const type = plan.amount < 0 ? '支出' : '収入';
-    const into = category ? `（カテゴリ: ${category.name}）` : '';
+    const into = plan.category ? `（カテゴリ: ${plan.category.name}）` : '';
     switch (plan.action) {
         case 'none':
             return '帳簿の残高と一致しています。登録するものはありません。';
@@ -103,8 +100,7 @@ export function openAdjustDialog(options: Options): void {
     );
     dialog.append(form);
 
-    let pending: { request: Request; plan: Plan; category: Category | null; key: string } | null =
-        null;
+    let pending: { request: Request; plan: Plan; key: string } | null = null;
     let writing = false;
 
     const setMessage = (text: string, isError = false): void => {
@@ -123,8 +119,8 @@ export function openAdjustDialog(options: Options): void {
         submit.hidden = false;
         setBusy(false);
     };
-    const showReview = (request: Request, plan: Plan, category: Category | null): void => {
-        pending = { request, plan, category, key: newKey() };
+    const showReview = (request: Request, plan: Plan): void => {
+        pending = { request, plan, key: newKey() };
         const list = el('dl');
         for (const [name, value] of [
             ['帳簿の残高', yen(plan.ledger)],
@@ -133,7 +129,7 @@ export function openAdjustDialog(options: Options): void {
         ] as const) {
             list.append(el('dt', undefined, name), el('dd', 'nwh-num', value));
         }
-        review.replaceChildren(list, el('p', undefined, describe(plan, request, category)));
+        review.replaceChildren(list, el('p', undefined, describe(plan, request)));
         review.hidden = false;
         cancel.textContent = '戻る';
         submit.textContent = '登録する';
@@ -152,17 +148,10 @@ export function openAdjustDialog(options: Options): void {
         };
         return validateRequest(request) ?? request;
     };
-    const prepare = async (request: Request): Promise<[Plan, Category | null]> => {
-        const plan = await preparePlan(loader, request, active);
-        const category = needsCategory(plan)
-            ? await defaultCategory(api, plan.amount, active)
-            : null;
-        return [plan, category];
-    };
 
     const onSubmit = async (): Promise<void> => {
         const current = pending;
-        const request = current?.request ?? readRequest();
+        const request = current ? { ...current.request, today: todayKey() } : readRequest();
         if (typeof request === 'string') {
             setMessage(request, true);
             return;
@@ -170,22 +159,22 @@ export function openAdjustDialog(options: Options): void {
         setBusy(true);
         setMessage('最新の取引を確認しています…');
         try {
-            const [plan, category] = await prepare(request);
+            const plan = await preparePlan(api, loader, request, active);
             active.throwIfAborted();
             if (!current) {
-                showReview(request, plan, category);
+                showReview(request, plan);
                 setMessage('');
                 return;
             }
             // 確認中に家族が取引を追加していたら、古い差額のまま登録しない
             if (!samePlan(plan, current.plan)) {
-                showReview(request, plan, category);
+                showReview(request, plan);
                 setMessage('確認中に取引が変わったため、差額を計算し直しました。', true);
                 return;
             }
             setMessage('登録しています…');
             writing = true;
-            await applyPlan(api, plan, request, category, current.key);
+            await applyPlan(api, plan, request, current.key);
             writing = false;
             const name = accounts.find((item) => item.id === request.accountId)?.name ?? '';
             onSaved(

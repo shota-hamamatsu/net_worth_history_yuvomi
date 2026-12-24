@@ -48,6 +48,7 @@ function dateLabel(date) {
 // src/logic.ts
 var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 var pad = (value) => String(value).padStart(2, "0");
+/** 小数の足し引きで出る誤差を落とす。 */
 var cents = (value) => Math.round(value * 100) / 100;
 function dateKey(date) {
 	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -118,20 +119,12 @@ function loadedMonths(months, today) {
 * dates は昇順。最も古い日付より後の月がすべて months にあること。
 */
 function balancesAt(snapshot, dates) {
-	const oldest = dates[0];
-	if (oldest === void 0) return [];
 	const { accounts, months, today } = snapshot;
-	const rows = [];
-	for (const [month, data] of months) {
-		if (monthEnd(month) <= oldest) continue;
-		for (const row of data.rows) if (row[0] <= today) rows.push(row);
-	}
-	rows.sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
+	const rows = [...months.values()].flatMap((data) => data.rows).filter((row) => row[0] <= today).sort((a, b) => a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0);
 	const running = new Map(accounts.map((account) => [account.id, account.balance]));
 	const points = [];
 	let next = 0;
-	for (let i = dates.length - 1; i >= 0; i -= 1) {
-		const date = dates[i];
+	for (const date of [...dates].reverse()) {
 		for (let row = rows[next]; row && row[0] > date; row = rows[next]) {
 			const balance = running.get(row[1]);
 			if (balance !== void 0) running.set(row[1], cents(balance - row[2]));
@@ -148,13 +141,13 @@ function balancesAt(snapshot, dates) {
 }
 /** 表示期間（月数。1は今月を日ごと）のグラフと表に使うデータ。 */
 function buildView(snapshot, range) {
-	const { months, today } = snapshot;
+	const { accounts, months, today } = snapshot;
 	const current = monthOf(today);
 	const count = Math.min(range, loadedMonths(months, today));
 	if (count < 1) return null;
 	let firstEntryMonth = null;
 	let firstLinkedMonth = null;
-	const ids = new Set(snapshot.accounts.map((account) => account.id));
+	const ids = new Set(accounts.map((account) => account.id));
 	for (const month of recentMonths(current, count)) {
 		const data = months.get(month);
 		const linked = data?.rows.some((row) => ids.has(row[1]) && row[0] <= today) ?? false;
@@ -173,6 +166,7 @@ function buildView(snapshot, range) {
 	const [previous, ...points] = balancesAt(snapshot, [shiftDate(`${monthOf(dates[0])}-01`, -1), ...dates]);
 	if (!previous) return null;
 	return {
+		accounts,
 		daily,
 		points,
 		previous,
@@ -371,7 +365,7 @@ function drawChart(host, view, series) {
 	});
 	chart.addEventListener("blur", hide);
 	chart.addEventListener("keydown", (event) => {
-		const from = active < 0 ? last : active;
+		const from = active < 0 ? points.length : active;
 		const next = {
 			ArrowLeft: from - 1,
 			ArrowRight: from + 1,
@@ -381,7 +375,7 @@ function drawChart(host, view, series) {
 		if (event.key === "Escape") hide();
 		if (next === void 0) return;
 		event.preventDefault();
-		show(Math.min(last, Math.max(0, active < 0 ? last : next)));
+		show(Math.min(last, Math.max(0, next)));
 	});
 	host.replaceChildren(chart, tooltip);
 }
@@ -441,20 +435,6 @@ function parseEntries(response) {
 		}];
 	});
 }
-function wait(ms, signal) {
-	return new Promise((resolve, reject) => {
-		const stop = () => {
-			clearTimeout(timer);
-			reject(signal.reason);
-		};
-		const timer = setTimeout(() => {
-			signal.removeEventListener("abort", stop);
-			resolve();
-		}, ms);
-		if (signal.aborted) stop();
-		else signal.addEventListener("abort", stop, { once: true });
-	});
-}
 /** 429（アクセス過多）のときだけ、間隔を空けて再試行する。 */
 async function getWithRetry(api, path, signal) {
 	for (let attempt = 0;; attempt += 1) {
@@ -463,10 +443,10 @@ async function getWithRetry(api, path, signal) {
 			return await api.get(path, { signal });
 		} catch (error) {
 			const delay = RETRY_MS[attempt];
-			const status = isObject(error) ? Number(error["status"]) : 0;
-			if (signal.aborted || status !== 429 || delay === void 0) throw error;
-			const retryAfter = isObject(error) ? Number(error["retryAfter"]) * 1e3 : 0;
-			await wait(Math.min(Math.max(delay, retryAfter || 0), 6e4), signal);
+			if (!isObject(error) || error["status"] !== 429 || delay === void 0) throw error;
+			const retryAfter = Number(error["retryAfter"]) * 1e3 || 0;
+			const ms = Math.min(Math.max(delay, retryAfter), 6e4);
+			await new Promise((resolve) => setTimeout(resolve, ms));
 		}
 	}
 }
@@ -496,7 +476,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 	const initial = readCache(store, user);
 	const months = new Map(Object.entries(initial?.months ?? {}));
 	let anchor = initial?.anchor ?? null;
-	let personal = initial?.personal ?? null;
+	let personal = initial?.personal;
 	const fetchAccounts = async (signal) => parseAccounts(await getWithRetry(api, "/budget/accounts", signal));
 	/** 個人別家計簿モードか。共有モードでは scope を変えても結果が同じなので1回で済む。 */
 	const fetchPersonal = async (signal) => {
@@ -508,15 +488,10 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			return true;
 		}
 	};
-	const fetchEntries = async (month, signal) => {
-		const scopes = personal === false ? ["household"] : ["mine", "household"];
+	const fetchEntries = async (month, bothScopes, signal) => {
+		const scopes = bothScopes ? ["mine", "household"] : ["household"];
 		const lists = await Promise.all(scopes.map(async (scope) => parseEntries(await getWithRetry(api, `/budget?month=${month}&scope=${scope}`, signal))));
 		return [...new Map(lists.flat().map((entry) => [entry.id, entry])).values()];
-	};
-	const updateMode = async (signal) => {
-		const next = await fetchPersonal(signal);
-		if (personal !== null && personal !== next) months.clear();
-		personal = next;
 	};
 	/** 保存しておいた残高と、今の残高から逆算した残高が一致するか。 */
 	const anchorHolds = (accounts, today) => {
@@ -534,7 +509,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			return saved !== void 0 && Math.abs((point?.balances.get(id) ?? 0) - saved) < .005;
 		});
 	};
-	const save = (accounts, today) => {
+	const save = (accounts, personal, today) => {
 		const date = monthEnd(shiftMonth(monthOf(today), -2));
 		const [point] = balancesAt({
 			accounts,
@@ -547,7 +522,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 		};
 		const cache = {
 			user,
-			personal: personal !== false,
+			personal,
 			today,
 			accounts,
 			months: Object.fromEntries(months),
@@ -567,7 +542,10 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			const today = todayKey(now());
 			const wanted = recentMonths(monthOf(today), Math.max(range, FRESH_MONTHS));
 			const recent = wanted.slice(0, FRESH_MONTHS);
-			let [accounts] = await Promise.all([fetchAccounts(signal), updateMode(signal)]);
+			const [firstAccounts, mode] = await Promise.all([fetchAccounts(signal), fetchPersonal(signal)]);
+			let accounts = firstAccounts;
+			if (mode !== personal) months.clear();
+			personal = mode;
 			if (!accounts.length) return {
 				accounts,
 				months,
@@ -577,7 +555,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			const fetchMonths = async (list) => {
 				const total = fetched.size + list.length;
 				await runPool(list, async (month) => {
-					const data = aggregate(await fetchEntries(month, signal));
+					const data = aggregate(await fetchEntries(month, mode, signal));
 					signal.throwIfAborted();
 					months.set(month, {
 						...data,
@@ -606,7 +584,7 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 				}
 			}
 			signal.throwIfAborted();
-			save(accounts, today);
+			save(accounts, mode, today);
 			return {
 				accounts,
 				months,
@@ -614,10 +592,10 @@ function createLoader(api, user, store, now = () => /* @__PURE__ */ new Date()) 
 			};
 		},
 		async fetchFresh(list, signal) {
-			if (personal === null) await updateMode(signal);
+			const mode = await fetchPersonal(signal);
 			const entries = [];
 			await runPool(list, async (month) => {
-				entries.push(...await fetchEntries(month, signal));
+				entries.push(...await fetchEntries(month, mode, signal));
 			});
 			return {
 				accounts: await fetchAccounts(signal),
@@ -641,13 +619,13 @@ function planAdjustment(account, entries, request) {
 	const { date, target, today } = request;
 	const own = entries.filter((entry) => entry.account_id === account.id && !entry.is_pending);
 	const later = own.filter((entry) => entry.date > date && entry.date <= today).reduce((sum, entry) => sum + entry.amount, 0);
-	const ledger = Math.round((account.balance - later) * 100) / 100;
+	const ledger = cents(account.balance - later);
 	const correction = Math.round(target - ledger);
 	const existing = own.filter((entry) => entry.date === date && entry.title === "資産推移モジュールによる残高調整" && !entry.is_recurring && entry.recurrence_parent_id === null && entry.transfer_entry_id === null);
 	if (existing.length > 1) throw new Error("同じ口座・日付の残高調整が複数あります。二重計上を防ぐため中止しました。家計簿で重複を確認してください。");
 	const old = existing[0];
 	const previousAmount = old?.amount ?? 0;
-	const amount = Math.round((previousAmount + correction) * 100) / 100;
+	const amount = cents(previousAmount + correction);
 	const base = {
 		ledger,
 		correction,
@@ -665,39 +643,38 @@ function planAdjustment(account, entries, request) {
 	};
 	return {
 		...base,
-		action: Math.abs(amount) < .005 ? "delete" : "update"
+		action: amount === 0 ? "delete" : "update"
 	};
 }
 function samePlan(a, b) {
-	return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount;
-}
-async function preparePlan(loader, request, signal) {
-	const months = [];
-	for (const month of recentMonths(monthOf(request.today), 120)) {
-		if (month < monthOf(request.date)) break;
-		months.push(month);
-	}
-	const { accounts, entries } = await loader.fetchFresh(months, signal);
-	const account = accounts.find((item) => item.id === request.accountId);
-	if (!account) throw new Error("選択した口座が見つかりません。");
-	return planAdjustment(account, entries, request);
+	return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount && a.category?.key === b.category?.key;
 }
 /** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
 async function defaultCategory(api, amount, signal) {
 	const type = amount < 0 ? "expense" : "income";
-	const [first] = ((await getWithRetry(api, "/budget/categories", signal))?.data ?? []).filter((item) => item.type === type && typeof item.key === "string").sort((a, b) => Number(a.sort_order) - Number(b.sort_order));
+	const [first] = ((await getWithRetry(api, "/budget/categories", signal))?.data ?? []).filter((item) => item["type"] === type && typeof item["key"] === "string").sort((a, b) => Number(a["sort_order"]) - Number(b["sort_order"]));
 	if (!first) throw new Error(`${type === "income" ? "収入" : "支出"}カテゴリがありません。`);
+	const key = String(first["key"]);
 	return {
-		key: String(first.key),
-		name: String(first.label || first.name || first.key)
+		key,
+		name: String(first["label"] || first["name"] || key)
 	};
 }
-/** 登録・更新する取引のカテゴリを選び直す必要があるか。符号が同じ更新なら元のまま残す。 */
-function needsCategory(plan) {
-	if (plan.action === "create") return true;
-	return plan.action === "update" && plan.amount < 0 !== plan.previousAmount < 0;
+/** 最新の取引から登録内容を決める。書き込みはしない。 */
+async function preparePlan(api, loader, request, signal) {
+	const months = recentMonths(monthOf(request.today), 120).filter((month) => month >= monthOf(request.date));
+	const { accounts, entries } = await loader.fetchFresh(months, signal);
+	const account = accounts.find((item) => item.id === request.accountId);
+	if (!account) throw new Error("選択した口座が見つかりません。");
+	const plan = planAdjustment(account, entries, request);
+	const category = plan.action === "create" || plan.action === "update" && plan.amount < 0 !== plan.previousAmount < 0 ? await defaultCategory(api, plan.amount, signal) : null;
+	return {
+		...plan,
+		category
+	};
 }
-async function applyPlan(api, plan, request, category, idempotencyKey) {
+async function applyPlan(api, plan, request, idempotencyKey) {
+	const { category } = plan;
 	if (plan.action === "delete") await api.delete(`/budget/${plan.entryId}`);
 	else if (plan.action === "update") await api.put(`/budget/${plan.entryId}`, {
 		amount: plan.amount,
@@ -727,9 +704,9 @@ function field(text, control) {
 	label.append(control);
 	return label;
 }
-function describe(plan, request, category) {
+function describe(plan, request) {
 	const type = plan.amount < 0 ? "支出" : "収入";
-	const into = category ? `（カテゴリ: ${category.name}）` : "";
+	const into = plan.category ? `（カテゴリ: ${plan.category.name}）` : "";
 	switch (plan.action) {
 		case "none": return "帳簿の残高と一致しています。登録するものはありません。";
 		case "create": return `${dateLabel(request.date)}の${type}${into}として${yen(Math.abs(plan.amount))}を登録します。収入・支出の統計にも含まれます。`;
@@ -795,11 +772,10 @@ function openAdjustDialog(options) {
 		submit.hidden = false;
 		setBusy(false);
 	};
-	const showReview = (request, plan, category) => {
+	const showReview = (request, plan) => {
 		pending = {
 			request,
 			plan,
-			category,
 			key: newKey()
 		};
 		const list = el("dl");
@@ -808,7 +784,7 @@ function openAdjustDialog(options) {
 			["入力した残高", yen(request.target)],
 			["差額", signedYen(plan.correction)]
 		]) list.append(el("dt", void 0, name), el("dd", "nwh-num", value));
-		review.replaceChildren(list, el("p", void 0, describe(plan, request, category)));
+		review.replaceChildren(list, el("p", void 0, describe(plan, request)));
 		review.hidden = false;
 		cancel.textContent = "戻る";
 		submit.textContent = "登録する";
@@ -826,13 +802,12 @@ function openAdjustDialog(options) {
 		};
 		return validateRequest(request) ?? request;
 	};
-	const prepare = async (request) => {
-		const plan = await preparePlan(loader, request, active);
-		return [plan, needsCategory(plan) ? await defaultCategory(api, plan.amount, active) : null];
-	};
 	const onSubmit = async () => {
 		const current = pending;
-		const request = current?.request ?? readRequest();
+		const request = current ? {
+			...current.request,
+			today: todayKey()
+		} : readRequest();
 		if (typeof request === "string") {
 			setMessage(request, true);
 			return;
@@ -840,21 +815,21 @@ function openAdjustDialog(options) {
 		setBusy(true);
 		setMessage("最新の取引を確認しています…");
 		try {
-			const [plan, category] = await prepare(request);
+			const plan = await preparePlan(api, loader, request, active);
 			active.throwIfAborted();
 			if (!current) {
-				showReview(request, plan, category);
+				showReview(request, plan);
 				setMessage("");
 				return;
 			}
 			if (!samePlan(plan, current.plan)) {
-				showReview(request, plan, category);
+				showReview(request, plan);
 				setMessage("確認中に取引が変わったため、差額を計算し直しました。", true);
 				return;
 			}
 			setMessage("登録しています…");
 			writing = true;
-			await applyPlan(api, plan, request, category, current.key);
+			await applyPlan(api, plan, request, current.key);
 			writing = false;
 			const name = accounts.find((item) => item.id === request.accountId)?.name ?? "";
 			onSaved(`${dateLabel(request.date)}の「${name}」を${yen(request.target)}に合わせました。`);
@@ -990,47 +965,48 @@ function render(container, context = {}) {
 	details.append(summary, tableHost);
 	root.append(hero, notice, ranges, status, chart, cards, warning, details);
 	container.replaceChildren(toolbar, body);
-	const isVisible = (account) => visible.accounts[account.id] !== false;
+	/** 線とカードにする項目。先頭が世帯総資産。 */
+	const allSeries = () => [{
+		id: null,
+		name: "世帯総資産",
+		className: "nwh-c-total"
+	}, ...(view?.accounts ?? []).map(({ id, name }, i) => ({
+		id,
+		name,
+		className: colorOf(i)
+	}))];
+	const isVisible = ({ id }) => id === null ? visible.total : visible.accounts[id] !== false;
 	const drawLines = () => {
-		if (!snapshot || !view) return;
-		const series = snapshot.accounts.flatMap((account, i) => isVisible(account) ? [{
-			id: account.id,
-			name: account.name,
-			className: colorOf(i)
-		}] : []);
-		if (visible.total) series.unshift({
-			id: null,
-			name: "世帯総資産",
-			className: "nwh-c-total"
-		});
+		if (!view) return;
+		const series = allSeries().filter(isVisible);
 		if (series.length) drawChart(chart, view, series);
 		else chart.replaceChildren(el("p", "nwh-empty", "下の項目を押すとグラフに表示されます。"));
 	};
-	const card = (name, balance, color, pressed, toggle) => {
-		const node = button("", "nwh-card");
-		node.setAttribute("aria-pressed", String(pressed));
-		const label = el("span", "nwh-card__name");
-		label.append(el("i", `nwh-key ${color}`), name);
-		node.append(label, el("span", "nwh-num", yen(balance)));
-		node.addEventListener("click", () => {
-			toggle();
-			node.setAttribute("aria-pressed", String(node.getAttribute("aria-pressed") !== "true"));
-			write(SERIES_KEY, JSON.stringify(visible));
-			drawLines();
+	const drawCards = () => {
+		const now = view?.points.at(-1);
+		if (!now) return;
+		const nodes = allSeries().map((item) => {
+			const { id, name, className } = item;
+			const node = button("", "nwh-card");
+			node.setAttribute("aria-pressed", String(isVisible(item)));
+			const label = el("span", "nwh-card__name");
+			label.append(el("i", `nwh-key ${className}`), name);
+			node.append(label, el("span", "nwh-num", yen(valueOf(now, id))));
+			node.addEventListener("click", () => {
+				const next = !isVisible(item);
+				if (id === null) visible.total = next;
+				else visible.accounts[id] = next;
+				node.setAttribute("aria-pressed", String(next));
+				write(SERIES_KEY, JSON.stringify(visible));
+				drawLines();
+			});
+			return node;
 		});
-		return node;
-	};
-	const drawCards = (accounts, sum) => {
-		cards.replaceChildren(card("世帯総資産", sum, "nwh-c-total", visible.total, () => {
-			visible.total = !visible.total;
-		}), ...accounts.map((account, i) => card(account.name, account.balance, colorOf(i), isVisible(account), () => {
-			visible.accounts[account.id] = !isVisible(account);
-		})));
+		cards.replaceChildren(...nodes);
 	};
 	const drawTable = () => {
-		if (!details.open || !snapshot || !view) return;
-		const { accounts, today } = snapshot;
-		const { points, previous, daily } = view;
+		if (!details.open || !view) return;
+		const { accounts, points, previous, daily } = view;
 		const table = el("table", "nwh-table");
 		const head = table.createTHead().insertRow();
 		const titles = [
@@ -1050,27 +1026,25 @@ function render(container, context = {}) {
 			const delta = point.total - (points[i - 1] ?? previous).total;
 			const label = daily ? dateLabel(point.date) : monthLabel(point.date);
 			const row = rows.insertRow();
-			const heading = el("th", void 0, point.date === today ? `${label}（現在）` : label);
+			const heading = el("th", void 0, i === points.length - 1 ? `${label}（現在）` : label);
 			heading.scope = "row";
 			row.append(heading, el("td", void 0, yen(point.total)), el("td", trend(delta), signedYen(delta)), ...accounts.map(({ id }) => el("td", void 0, yen(point.balances.get(id) ?? 0))));
 		}
 		tableHost.replaceChildren(table);
 	};
-	const drawWarning = (accounts, current) => {
+	const drawWarning = ({ accounts, firstEntryMonth, firstLinkedMonth }) => {
 		const messages = [];
-		const { firstEntryMonth, firstLinkedMonth } = current;
 		if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) {
 			const until = firstLinkedMonth ? `${monthLabel(firstLinkedMonth)}より前` : "この期間";
 			messages.push(`${until}の取引には口座が設定されていないため、残高の増減に反映されていません。家計簿で取引の「口座」を設定すると反映されます。`);
 		}
-		if ([...new Set(accounts.map((account) => account.currency ?? "JPY"))].some((currency) => currency !== "JPY")) messages.push("円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。");
+		if (accounts.some(({ currency }) => (currency ?? "JPY") !== "JPY")) messages.push("円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。");
 		warning.textContent = messages.join("\n");
 		warning.hidden = messages.length === 0;
 	};
 	const redraw = () => {
 		view = snapshot && buildView(snapshot, range);
-		if (!snapshot || !view) return;
-		const { accounts } = snapshot;
+		if (!view) return;
 		const now = view.points.at(-1)?.total ?? 0;
 		const diff = now - view.previous.total;
 		total.textContent = yen(now);
@@ -1078,10 +1052,10 @@ function render(container, context = {}) {
 		summary.textContent = view.daily ? "日ごとの金額を表で見る" : "月ごとの金額を表で見る";
 		record.disabled = false;
 		root.classList.add("nwh--ready");
-		drawCards(accounts, now);
+		drawCards();
 		drawLines();
 		drawTable();
-		drawWarning(accounts, view);
+		drawWarning(view);
 	};
 	const load = async (force = false) => {
 		loading?.abort();
@@ -1126,12 +1100,12 @@ function render(container, context = {}) {
 		load(true);
 	});
 	record.addEventListener("click", () => {
-		if (!snapshot) return;
+		if (!view) return;
 		notice.hidden = true;
 		openAdjustDialog({
 			api,
 			loader,
-			accounts: snapshot.accounts,
+			accounts: view.accounts,
 			host: root,
 			signal,
 			onSaved(message) {

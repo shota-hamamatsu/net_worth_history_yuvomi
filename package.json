@@ -1,6 +1,6 @@
 {
     "name": "net-worth-history-yuvomi",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "private": true,
     "type": "module",
     "description": "Net worth history module for yuvomi.cloud (TypeScript built to modules/net-worth-history/index.js)",
@@ -12,7 +12,7 @@
         "format": "prettier --write .",
         "format:check": "prettier --check .",
         "typecheck": "tsc --noEmit",
-        "test": "node --test --experimental-strip-types src/logic.test.ts src/loader.test.ts src/adjust.test.ts",
+        "test": "node --test --experimental-strip-types \"src/*.test.ts\"",
         "check": "npm run lint && npm run format:check && npm run typecheck && npm test",
         "package": "git archive --format=zip --prefix=net-worth-history/ -o net-worth-history.zip HEAD:modules/net-worth-history"
     },

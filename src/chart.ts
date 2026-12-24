@@ -200,12 +200,12 @@ export function drawChart(host: HTMLElement, view: View, series: Series[]): void
     });
     chart.addEventListener('blur', hide);
     chart.addEventListener('keydown', (event) => {
-        const from = active < 0 ? last : active;
+        const from = active < 0 ? points.length : active; // 最初の1回は現在から始める
         const next = { ArrowLeft: from - 1, ArrowRight: from + 1, Home: 0, End: last }[event.key];
         if (event.key === 'Escape') hide();
         if (next === undefined) return;
         event.preventDefault();
-        show(Math.min(last, Math.max(0, active < 0 ? last : next)));
+        show(Math.min(last, Math.max(0, next)));
     });
     host.replaceChildren(chart, tooltip);
 }

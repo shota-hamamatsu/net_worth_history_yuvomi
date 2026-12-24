@@ -1,4 +1,5 @@
 // yuvomi の家計簿APIからの読み込みと、ブラウザ内キャッシュ。
+import type { Api } from '/api.js';
 import {
     type Account,
     type Entry,
@@ -14,15 +15,7 @@ import {
     todayKey,
 } from './logic.ts';
 
-export interface Api {
-    get(path: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
-}
-
-export interface Store {
-    getItem(key: string): string | null;
-    setItem(key: string, value: string): void;
-    removeItem(key: string): void;
-}
+export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export const CACHE_KEY = 'yuvomi-net-worth-history.cache.v2';
 const OLD_CACHE_KEY = 'yuvomi-net-worth-history.month-cache.v1';
@@ -98,21 +91,6 @@ export function parseEntries(response: unknown): Entry[] {
     });
 }
 
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-        const stop = (): void => {
-            clearTimeout(timer);
-            reject(signal.reason as Error);
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener('abort', stop);
-            resolve();
-        }, ms);
-        if (signal.aborted) stop();
-        else signal.addEventListener('abort', stop, { once: true });
-    });
-}
-
 /** 429（アクセス過多）のときだけ、間隔を空けて再試行する。 */
 export async function getWithRetry(api: Api, path: string, signal: AbortSignal): Promise<unknown> {
     for (let attempt = 0; ; attempt += 1) {
@@ -121,10 +99,10 @@ export async function getWithRetry(api: Api, path: string, signal: AbortSignal):
             return await api.get(path, { signal });
         } catch (error) {
             const delay = RETRY_MS[attempt];
-            const status = isObject(error) ? Number(error['status']) : 0;
-            if (signal.aborted || status !== 429 || delay === undefined) throw error;
-            const retryAfter = isObject(error) ? Number(error['retryAfter']) * 1000 : 0;
-            await wait(Math.min(Math.max(delay, retryAfter || 0), 60_000), signal);
+            if (!isObject(error) || error['status'] !== 429 || delay === undefined) throw error;
+            const retryAfter = Number(error['retryAfter']) * 1000 || 0;
+            const ms = Math.min(Math.max(delay, retryAfter), 60_000);
+            await new Promise((resolve) => setTimeout(resolve, ms));
         }
     }
 }
@@ -182,7 +160,7 @@ export function createLoader(
     const initial = readCache(store, user);
     const months = new Map<string, CachedMonth>(Object.entries(initial?.months ?? {}));
     let anchor: Anchor | null = initial?.anchor ?? null;
-    let personal: boolean | null = initial?.personal ?? null;
+    let personal = initial?.personal; // months を読んだときのモード
 
     const fetchAccounts = async (signal: AbortSignal): Promise<Account[]> =>
         parseAccounts(await getWithRetry(api, '/budget/accounts', signal));
@@ -198,8 +176,12 @@ export function createLoader(
         }
     };
 
-    const fetchEntries = async (month: string, signal: AbortSignal): Promise<Entry[]> => {
-        const scopes = personal === false ? ['household'] : ['mine', 'household'];
+    const fetchEntries = async (
+        month: string,
+        bothScopes: boolean,
+        signal: AbortSignal,
+    ): Promise<Entry[]> => {
+        const scopes = bothScopes ? ['mine', 'household'] : ['household'];
         const lists = await Promise.all(
             scopes.map(async (scope) =>
                 parseEntries(
@@ -208,12 +190,6 @@ export function createLoader(
             ),
         );
         return [...new Map(lists.flat().map((entry) => [entry.id, entry])).values()];
-    };
-
-    const updateMode = async (signal: AbortSignal): Promise<void> => {
-        const next = await fetchPersonal(signal);
-        if (personal !== null && personal !== next) months.clear();
-        personal = next;
     };
 
     /** 保存しておいた残高と、今の残高から逆算した残高が一致するか。 */
@@ -230,13 +206,13 @@ export function createLoader(
         });
     };
 
-    const save = (accounts: Account[], today: string): void => {
+    const save = (accounts: Account[], personal: boolean, today: string): void => {
         const date = monthEnd(shiftMonth(monthOf(today), -FRESH_MONTHS));
         const [point] = balancesAt({ accounts, months, today }, [date]);
         anchor = { date, balances: Object.fromEntries(point?.balances ?? []) };
         const cache: Cache = {
             user,
-            personal: personal !== false,
+            personal,
             today,
             accounts,
             months: Object.fromEntries(months),
@@ -257,14 +233,20 @@ export function createLoader(
             const today = todayKey(now());
             const wanted = recentMonths(monthOf(today), Math.max(range, FRESH_MONTHS));
             const recent = wanted.slice(0, FRESH_MONTHS);
-            let [accounts] = await Promise.all([fetchAccounts(signal), updateMode(signal)]);
+            const [firstAccounts, mode] = await Promise.all([
+                fetchAccounts(signal),
+                fetchPersonal(signal),
+            ]);
+            let accounts = firstAccounts;
+            if (mode !== personal) months.clear();
+            personal = mode;
             if (!accounts.length) return { accounts, months, today };
 
             const fetched = new Set<string>();
             const fetchMonths = async (list: string[]): Promise<void> => {
                 const total = fetched.size + list.length;
                 await runPool(list, async (month) => {
-                    const data = aggregate(await fetchEntries(month, signal));
+                    const data = aggregate(await fetchEntries(month, mode, signal));
                     signal.throwIfAborted();
                     months.set(month, { ...data, at: now().getTime() });
                     fetched.add(month);
@@ -294,15 +276,15 @@ export function createLoader(
                 }
             }
             signal.throwIfAborted();
-            save(accounts, today);
+            save(accounts, mode, today);
             return { accounts, months, today };
         },
 
         async fetchFresh(list, signal) {
-            if (personal === null) await updateMode(signal);
+            const mode = await fetchPersonal(signal); // 保存されたモードは古いことがある
             const entries: Entry[] = [];
             await runPool(list, async (month) => {
-                entries.push(...(await fetchEntries(month, signal)));
+                entries.push(...(await fetchEntries(month, mode, signal)));
             });
             return { accounts: await fetchAccounts(signal), entries };
         },

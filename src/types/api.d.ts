@@ -3,9 +3,10 @@ interface Options {
     signal?: AbortSignal;
     headers?: Record<string, string>;
 }
-export declare const api: {
+export interface Api {
     get(path: string, opts?: Options): Promise<unknown>;
     post(path: string, body: unknown, opts?: Options): Promise<unknown>;
     put(path: string, body: unknown, opts?: Options): Promise<unknown>;
     delete(path: string, opts?: Options): Promise<unknown>;
-};
+}
+export declare const api: Api;

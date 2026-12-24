@@ -1,8 +1,10 @@
 // 「ある日の残高」を入力し、帳簿との差額を通常の取引として登録する処理。
+import type { Api } from '/api.js';
 import { type Loader, getWithRetry } from './loader.ts';
 import {
     type Account,
     type Entry,
+    cents,
     isValidDate,
     monthOf,
     recentMonths,
@@ -13,17 +15,6 @@ import {
 export const ADJUSTMENT_TITLE = '資産推移モジュールによる残高調整';
 export const MAX_MONTHS = 120;
 
-export interface WriteApi {
-    get(path: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
-    post(
-        path: string,
-        body: unknown,
-        opts?: { signal?: AbortSignal; headers?: Record<string, string> },
-    ): Promise<unknown>;
-    put(path: string, body: unknown, opts?: { signal?: AbortSignal }): Promise<unknown>;
-    delete(path: string, opts?: { signal?: AbortSignal }): Promise<unknown>;
-}
-
 export interface Request {
     accountId: number;
     date: string;
@@ -31,6 +22,7 @@ export interface Request {
     today: string;
 }
 
+/** 登録前に利用者へ見せる内容。 */
 export interface Plan {
     ledger: number; // 調整前の、その日の終わりの残高
     correction: number; // 入力額 − ledger
@@ -38,9 +30,10 @@ export interface Plan {
     entryId: number | null;
     amount: number; // 登録・更新後の調整取引の金額
     previousAmount: number;
+    category: Category | null; // null なら変更しない
 }
 
-export interface Category {
+interface Category {
     key: string;
     name: string;
 }
@@ -56,13 +49,17 @@ export function validateRequest(request: Request): string | null {
 }
 
 /** entries には request.date の月から今月までの全取引が必要。 */
-export function planAdjustment(account: Account, entries: Entry[], request: Request): Plan {
+function planAdjustment(
+    account: Account,
+    entries: Entry[],
+    request: Request,
+): Omit<Plan, 'category'> {
     const { date, target, today } = request;
     const own = entries.filter((entry) => entry.account_id === account.id && !entry.is_pending);
     const later = own
         .filter((entry) => entry.date > date && entry.date <= today)
         .reduce((sum, entry) => sum + entry.amount, 0);
-    const ledger = Math.round((account.balance - later) * 100) / 100;
+    const ledger = cents(account.balance - later);
     const correction = Math.round(target - ledger);
 
     const existing = own.filter(
@@ -80,71 +77,67 @@ export function planAdjustment(account: Account, entries: Entry[], request: Requ
     }
     const old = existing[0];
     const previousAmount = old?.amount ?? 0;
-    const amount = Math.round((previousAmount + correction) * 100) / 100;
+    const amount = cents(previousAmount + correction);
     const base = { ledger, correction, previousAmount, amount, entryId: old?.id ?? null };
     if (correction === 0) return { ...base, action: 'none' };
     if (!old) return { ...base, action: 'create' };
-    return { ...base, action: Math.abs(amount) < 0.005 ? 'delete' : 'update' };
+    return { ...base, action: amount === 0 ? 'delete' : 'update' };
 }
 
 export function samePlan(a: Plan, b: Plan): boolean {
-    return a.action === b.action && a.entryId === b.entryId && a.amount === b.amount;
+    return (
+        a.action === b.action &&
+        a.entryId === b.entryId &&
+        a.amount === b.amount &&
+        a.category?.key === b.category?.key
+    );
 }
 
+/** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
+async function defaultCategory(api: Api, amount: number, signal: AbortSignal): Promise<Category> {
+    const type = amount < 0 ? 'expense' : 'income';
+    const response = (await getWithRetry(api, '/budget/categories', signal)) as {
+        data?: Record<string, unknown>[];
+    } | null;
+    const [first] = (response?.data ?? [])
+        .filter((item) => item['type'] === type && typeof item['key'] === 'string')
+        .sort((a, b) => Number(a['sort_order']) - Number(b['sort_order']));
+    if (!first) {
+        throw new Error(`${type === 'income' ? '収入' : '支出'}カテゴリがありません。`);
+    }
+    const key = String(first['key']);
+    return { key, name: String(first['label'] || first['name'] || key) };
+}
+
+/** 最新の取引から登録内容を決める。書き込みはしない。 */
 export async function preparePlan(
+    api: Api,
     loader: Loader,
     request: Request,
     signal: AbortSignal,
 ): Promise<Plan> {
-    const months: string[] = [];
-    for (const month of recentMonths(monthOf(request.today), MAX_MONTHS)) {
-        if (month < monthOf(request.date)) break;
-        months.push(month);
-    }
+    const months = recentMonths(monthOf(request.today), MAX_MONTHS).filter(
+        (month) => month >= monthOf(request.date),
+    );
     const { accounts, entries } = await loader.fetchFresh(months, signal);
     const account = accounts.find((item) => item.id === request.accountId);
     if (!account) throw new Error('選択した口座が見つかりません。');
-    return planAdjustment(account, entries, request);
-}
-
-/** 収入・支出それぞれの先頭のカテゴリ（yuvomi の既定と同じ選び方）。 */
-export async function defaultCategory(
-    api: WriteApi,
-    amount: number,
-    signal: AbortSignal,
-): Promise<Category> {
-    const type = amount < 0 ? 'expense' : 'income';
-    const response = (await getWithRetry(api, '/budget/categories', signal)) as {
-        data?: {
-            key?: unknown;
-            name?: unknown;
-            label?: unknown;
-            type?: unknown;
-            sort_order?: unknown;
-        }[];
-    } | null;
-    const [first] = (response?.data ?? [])
-        .filter((item) => item.type === type && typeof item.key === 'string')
-        .sort((a, b) => Number(a.sort_order) - Number(b.sort_order));
-    if (!first) {
-        throw new Error(`${type === 'income' ? '収入' : '支出'}カテゴリがありません。`);
-    }
-    return { key: String(first.key), name: String(first.label || first.name || first.key) };
-}
-
-/** 登録・更新する取引のカテゴリを選び直す必要があるか。符号が同じ更新なら元のまま残す。 */
-export function needsCategory(plan: Plan): boolean {
-    if (plan.action === 'create') return true;
-    return plan.action === 'update' && plan.amount < 0 !== plan.previousAmount < 0;
+    const plan = planAdjustment(account, entries, request);
+    // 符号が同じ更新なら、利用者が直したカテゴリを残す
+    const needsCategory =
+        plan.action === 'create' ||
+        (plan.action === 'update' && plan.amount < 0 !== plan.previousAmount < 0);
+    const category = needsCategory ? await defaultCategory(api, plan.amount, signal) : null;
+    return { ...plan, category };
 }
 
 export async function applyPlan(
-    api: WriteApi,
+    api: Api,
     plan: Plan,
     request: Request,
-    category: Category | null,
     idempotencyKey: string,
 ): Promise<void> {
+    const { category } = plan;
     // 書き込みは画面を離れても中断しない（登録されたか分からなくなるため signal を渡さない）
     if (plan.action === 'delete') {
         await api.delete(`/budget/${plan.entryId}`);

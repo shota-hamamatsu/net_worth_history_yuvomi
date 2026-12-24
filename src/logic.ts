@@ -42,6 +42,7 @@ export interface Point {
 }
 
 export interface View {
+    accounts: Account[];
     daily: boolean;
     points: Point[];
     previous: Point; // points[0] の1つ前（最初の増減と期間増減の基準）
@@ -51,7 +52,8 @@ export interface View {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const pad = (value: number): string => String(value).padStart(2, '0');
-const cents = (value: number): number => Math.round(value * 100) / 100;
+/** 小数の足し引きで出る誤差を落とす。 */
+export const cents = (value: number): number => Math.round(value * 100) / 100;
 
 function dateKey(date: Date): string {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -122,21 +124,16 @@ export function loadedMonths(months: Map<string, MonthData>, today: string): num
  * dates は昇順。最も古い日付より後の月がすべて months にあること。
  */
 export function balancesAt(snapshot: Snapshot, dates: string[]): Point[] {
-    const oldest = dates[0];
-    if (oldest === undefined) return [];
     const { accounts, months, today } = snapshot;
-    const rows: DayRow[] = [];
-    for (const [month, data] of months) {
-        if (monthEnd(month) <= oldest) continue;
-        for (const row of data.rows) if (row[0] <= today) rows.push(row);
-    }
-    rows.sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
+    const rows = [...months.values()]
+        .flatMap((data) => data.rows)
+        .filter((row) => row[0] <= today)
+        .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
 
     const running = new Map(accounts.map((account) => [account.id, account.balance]));
     const points: Point[] = [];
     let next = 0;
-    for (let i = dates.length - 1; i >= 0; i -= 1) {
-        const date = dates[i] as string;
+    for (const date of [...dates].reverse()) {
         for (let row = rows[next]; row && row[0] > date; row = rows[next]) {
             const balance = running.get(row[1]);
             if (balance !== undefined) running.set(row[1], cents(balance - row[2]));
@@ -150,14 +147,14 @@ export function balancesAt(snapshot: Snapshot, dates: string[]): Point[] {
 
 /** 表示期間（月数。1は今月を日ごと）のグラフと表に使うデータ。 */
 export function buildView(snapshot: Snapshot, range: number): View | null {
-    const { months, today } = snapshot;
+    const { accounts, months, today } = snapshot;
     const current = monthOf(today);
     const count = Math.min(range, loadedMonths(months, today));
     if (count < 1) return null;
 
     let firstEntryMonth: string | null = null;
     let firstLinkedMonth: string | null = null;
-    const ids = new Set(snapshot.accounts.map((account) => account.id));
+    const ids = new Set(accounts.map((account) => account.id));
     for (const month of recentMonths(current, count)) {
         const data = months.get(month);
         const linked = data?.rows.some((row) => ids.has(row[1]) && row[0] <= today) ?? false;
@@ -181,7 +178,7 @@ export function buildView(snapshot: Snapshot, range: number): View | null {
     const before = shiftDate(`${monthOf(dates[0] as string)}-01`, -1);
     const [previous, ...points] = balancesAt(snapshot, [before, ...dates]);
     if (!previous) return null;
-    return { daily, points, previous, firstEntryMonth, firstLinkedMonth };
+    return { accounts, daily, points, previous, firstEntryMonth, firstLinkedMonth };
 }
 
 /** グラフの線1本。id が null なら合計。 */

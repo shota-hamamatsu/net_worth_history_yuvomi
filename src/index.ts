@@ -3,7 +3,7 @@ import { type Series, drawChart } from './chart.ts';
 import { openAdjustDialog } from './dialog.ts';
 import { button, dateLabel, el, monthLabel, signedYen, trend, yen } from './dom.ts';
 import { createLoader } from './loader.ts';
-import { type Account, type Snapshot, type View, buildView } from './logic.ts';
+import { type Snapshot, type View, buildView, valueOf } from './logic.ts';
 
 interface Context {
     signal?: AbortSignal;
@@ -127,59 +127,47 @@ export function render(container: HTMLElement, context: Context = {}): void {
     container.replaceChildren(toolbar, body);
 
     // --- 描画 ---
-    const isVisible = (account: Account): boolean => visible.accounts[account.id] !== false;
+    /** 線とカードにする項目。先頭が世帯総資産。 */
+    const allSeries = (): Series[] => [
+        { id: null, name: '世帯総資産', className: 'nwh-c-total' },
+        ...(view?.accounts ?? []).map(({ id, name }, i) => ({ id, name, className: colorOf(i) })),
+    ];
+    const isVisible = ({ id }: Series): boolean =>
+        id === null ? visible.total : visible.accounts[id] !== false;
 
     const drawLines = (): void => {
-        if (!snapshot || !view) return;
-        const series: Series[] = snapshot.accounts.flatMap((account, i) =>
-            isVisible(account)
-                ? [{ id: account.id, name: account.name, className: colorOf(i) }]
-                : [],
-        );
-        if (visible.total)
-            series.unshift({ id: null, name: '世帯総資産', className: 'nwh-c-total' });
+        if (!view) return;
+        const series = allSeries().filter(isVisible);
         if (series.length) drawChart(chart, view, series);
         else chart.replaceChildren(el('p', 'nwh-empty', '下の項目を押すとグラフに表示されます。'));
     };
 
-    const card = (
-        name: string,
-        balance: number,
-        color: string,
-        pressed: boolean,
-        toggle: () => void,
-    ): HTMLButtonElement => {
-        const node = button('', 'nwh-card');
-        node.setAttribute('aria-pressed', String(pressed));
-        const label = el('span', 'nwh-card__name');
-        label.append(el('i', `nwh-key ${color}`), name);
-        node.append(label, el('span', 'nwh-num', yen(balance)));
-        node.addEventListener('click', () => {
-            toggle();
-            node.setAttribute('aria-pressed', String(node.getAttribute('aria-pressed') !== 'true'));
-            write(SERIES_KEY, JSON.stringify(visible));
-            drawLines();
+    const drawCards = (): void => {
+        const now = view?.points.at(-1);
+        if (!now) return;
+        const nodes = allSeries().map((item) => {
+            const { id, name, className } = item;
+            const node = button('', 'nwh-card');
+            node.setAttribute('aria-pressed', String(isVisible(item)));
+            const label = el('span', 'nwh-card__name');
+            label.append(el('i', `nwh-key ${className}`), name);
+            node.append(label, el('span', 'nwh-num', yen(valueOf(now, id))));
+            node.addEventListener('click', () => {
+                const next = !isVisible(item);
+                if (id === null) visible.total = next;
+                else visible.accounts[id] = next;
+                node.setAttribute('aria-pressed', String(next));
+                write(SERIES_KEY, JSON.stringify(visible));
+                drawLines();
+            });
+            return node;
         });
-        return node;
-    };
-
-    const drawCards = (accounts: Account[], sum: number): void => {
-        cards.replaceChildren(
-            card('世帯総資産', sum, 'nwh-c-total', visible.total, () => {
-                visible.total = !visible.total;
-            }),
-            ...accounts.map((account, i) =>
-                card(account.name, account.balance, colorOf(i), isVisible(account), () => {
-                    visible.accounts[account.id] = !isVisible(account);
-                }),
-            ),
-        );
+        cards.replaceChildren(...nodes);
     };
 
     const drawTable = (): void => {
-        if (!details.open || !snapshot || !view) return;
-        const { accounts, today } = snapshot;
-        const { points, previous, daily } = view;
+        if (!details.open || !view) return;
+        const { accounts, points, previous, daily } = view;
         const table = el('table', 'nwh-table');
         const head = table.createTHead().insertRow();
         const titles = [daily ? '日付' : '月', '世帯総資産', daily ? '前日比' : '前月比'];
@@ -195,7 +183,11 @@ export function render(container: HTMLElement, context: Context = {}): void {
             const delta = point.total - (points[i - 1] ?? previous).total;
             const label = daily ? dateLabel(point.date) : monthLabel(point.date);
             const row = rows.insertRow();
-            const heading = el('th', undefined, point.date === today ? `${label}（現在）` : label);
+            const heading = el(
+                'th',
+                undefined,
+                i === points.length - 1 ? `${label}（現在）` : label,
+            );
             heading.scope = 'row';
             row.append(
                 heading,
@@ -207,17 +199,15 @@ export function render(container: HTMLElement, context: Context = {}): void {
         tableHost.replaceChildren(table);
     };
 
-    const drawWarning = (accounts: Account[], current: View): void => {
+    const drawWarning = ({ accounts, firstEntryMonth, firstLinkedMonth }: View): void => {
         const messages: string[] = [];
-        const { firstEntryMonth, firstLinkedMonth } = current;
         if (firstEntryMonth && (!firstLinkedMonth || firstEntryMonth < firstLinkedMonth)) {
             const until = firstLinkedMonth ? `${monthLabel(firstLinkedMonth)}より前` : 'この期間';
             messages.push(
                 `${until}の取引には口座が設定されていないため、残高の増減に反映されていません。家計簿で取引の「口座」を設定すると反映されます。`,
             );
         }
-        const currencies = new Set(accounts.map((account) => account.currency ?? 'JPY'));
-        if ([...currencies].some((currency) => currency !== 'JPY')) {
+        if (accounts.some(({ currency }) => (currency ?? 'JPY') !== 'JPY')) {
             messages.push(
                 '円以外の口座があります。為替換算はせず、数値をそのまま円として合計しています。',
             );
@@ -228,8 +218,7 @@ export function render(container: HTMLElement, context: Context = {}): void {
 
     const redraw = (): void => {
         view = snapshot && buildView(snapshot, range);
-        if (!snapshot || !view) return;
-        const { accounts } = snapshot;
+        if (!view) return;
         const now = view.points.at(-1)?.total ?? 0;
         const diff = now - view.previous.total;
         total.textContent = yen(now);
@@ -240,10 +229,10 @@ export function render(container: HTMLElement, context: Context = {}): void {
         summary.textContent = view.daily ? '日ごとの金額を表で見る' : '月ごとの金額を表で見る';
         record.disabled = false;
         root.classList.add('nwh--ready');
-        drawCards(accounts, now);
+        drawCards();
         drawLines();
         drawTable();
-        drawWarning(accounts, view);
+        drawWarning(view);
     };
 
     // --- 読み込み ---
@@ -294,12 +283,12 @@ export function render(container: HTMLElement, context: Context = {}): void {
         void load(true);
     });
     record.addEventListener('click', () => {
-        if (!snapshot) return;
+        if (!view) return;
         notice.hidden = true;
         openAdjustDialog({
             api,
             loader,
-            accounts: snapshot.accounts,
+            accounts: view.accounts,
             host: root,
             signal,
             onSaved(message) {
